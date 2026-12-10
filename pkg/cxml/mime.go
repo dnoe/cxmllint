@@ -3,6 +3,7 @@ package cxml
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -81,9 +82,14 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 			return nil, fmt.Errorf("%w: exceeds maximum %d MIME parts", ErrInvalidMultipart, MaxMIMEParts)
 		}
 
-		data, readErr := io.ReadAll(io.LimitReader(part, MaxPartBytes+1))
+		var partReader io.Reader = io.LimitReader(part, int64(MaxPartBytes)*2)
+		if strings.EqualFold(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")), "base64") {
+			partReader = base64.NewDecoder(base64.StdEncoding, partReader)
+		}
+		data, readErr := io.ReadAll(io.LimitReader(partReader, MaxPartBytes+1))
 		_ = part.Close()
 		if readErr != nil {
+			clear(data)
 			return nil, fmt.Errorf("%w: reading part payload: %v", ErrInvalidMultipart, readErr)
 		}
 		if len(data) > MaxPartBytes {

@@ -32,7 +32,7 @@ func ParseRoundingMode(raw string) RoundingMode {
 // CurrencyScale returns the ISO 4217 minor-unit decimal exponent (0, 2, 3, or 4).
 func CurrencyScale(currency string) int {
 	switch strings.ToUpper(strings.TrimSpace(currency)) {
-	case "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF":
+	case "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF":
 		return 0
 	case "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND":
 		return 3
@@ -131,6 +131,56 @@ func ParseScaledInt(raw string, scale int) (int64, error) {
 // ParseDecimalE4 parses a decimal string into 10^-4 fixed-point int64 (e.g. "2.5" -> 25000).
 func ParseDecimalE4(raw string) (int64, error) {
 	return ParseScaledInt(raw, 4)
+}
+
+// ParseDecimalE8 parses a decimal string into 10^-8 fixed-point int64 (supporting cXML r8 unit prices).
+func ParseDecimalE8(raw string) (int64, error) {
+	return ParseScaledInt(raw, 8)
+}
+
+// ParseUnitPriceFlexible parses a cXML UnitPrice string using scale=4 when precision fits in 4 decimals
+// (supporting magnitudes up to 9e14) or scale=8 when 5..8 non-zero fractional digits are present.
+func ParseUnitPriceFlexible(raw string) (priceE4, priceE8 int64, display string, priceScale int, err error) {
+	s := strings.TrimSpace(raw)
+	if dot := strings.IndexByte(s, '.'); dot >= 0 {
+		frac := s[dot+1:]
+		for i := 4; i < len(frac); i++ {
+			if frac[i] >= '1' && frac[i] <= '9' {
+				e8, pErr := ParseScaledInt(raw, 8)
+				if pErr != nil {
+					return 0, 0, "", 8, pErr
+				}
+				return e8 / 10000, e8, FormatE8OrE4(e8), 8, nil
+			}
+		}
+	}
+	e4, pErr := ParseScaledInt(raw, 4)
+	if pErr != nil {
+		return 0, 0, "", 4, pErr
+	}
+	var e8 int64
+	if e4 <= math.MaxInt64/10000 && e4 >= math.MinInt64/10000 {
+		e8 = e4 * 10000
+	}
+	return e4, e8, FormatE4(e4), 4, nil
+}
+
+// FormatE8OrE4 formats a 10^-8 fixed-point int64 as 4 decimals when divisible by 10^4 (matching FormatE4),
+// or with trimmed trailing zeroes down to 4 decimals when finer precision is present.
+func FormatE8OrE4(valE8 int64) string {
+	if valE8%10000 == 0 {
+		return FormatE4(valE8 / 10000)
+	}
+	s := FormatScaledInt(valE8, 8)
+	dot := strings.IndexByte(s, '.')
+	if dot < 0 {
+		return s + ".0000"
+	}
+	frac := strings.TrimRight(s[dot+1:], "0")
+	for len(frac) < 4 {
+		frac += "0"
+	}
+	return s[:dot] + "." + frac
 }
 
 // ParseMoneyMinor parses a cXML monetary string for the given ISO 4217 currency into int64 minor units.
@@ -267,6 +317,107 @@ func MultiplyQtyPriceMinorChecked(qtyE4, unitPriceE4 int64, scale int, mode Roun
 	}
 	if !bQ.IsInt64() {
 		return 0, fmt.Errorf("%w: product exceeds int64 minor units", ErrAmountOverflow)
+	}
+	return bQ.Int64(), nil
+}
+
+// MultiplyQtyPriceWithBasisMinorChecked computes exact rounded minor units for:
+//
+//	(qty * price) / (priceBasisQty * conversionFactor)
+//
+// where qtyE4, basisQtyE4, and convFactorE4 are scaled by 10^4 and priceScaled is scaled by 10^priceScale (4 or 8).
+// Non-positive basisQtyE4 or convFactorE4 default to 1.0000 (10000).
+func MultiplyQtyPriceWithBasisMinorChecked(qtyE4, priceScaled int64, priceScale int, basisQtyE4, convFactorE4 int64, scale int, mode RoundingMode) (int64, error) {
+	if scale < 0 || scale > 6 {
+		return 0, fmt.Errorf("unsupported currency scale %d", scale)
+	}
+	if priceScale != 4 && priceScale != 8 {
+		return 0, fmt.Errorf("unsupported price scale %d", priceScale)
+	}
+	if qtyE4 == 0 || priceScaled == 0 {
+		return 0, nil
+	}
+	if basisQtyE4 <= 0 {
+		basisQtyE4 = 10000
+	}
+	if convFactorE4 <= 0 {
+		convFactorE4 = 10000
+	}
+	neg := (qtyE4 < 0) != (priceScaled < 0)
+	aq := absUint64(qtyE4)
+	ap := absUint64(priceScaled)
+
+	powScale := int64(1)
+	for i := 0; i < scale; i++ {
+		powScale *= 10
+	}
+
+	bNum := new(big.Int).Mul(new(big.Int).SetUint64(aq), new(big.Int).SetUint64(ap))
+	bNum.Mul(bNum, big.NewInt(powScale))
+
+	bDiv := new(big.Int).Mul(big.NewInt(basisQtyE4), big.NewInt(convFactorE4))
+	if priceScale == 8 {
+		bDiv.Mul(bDiv, big.NewInt(10000))
+	}
+
+	bQ, bRem := new(big.Int).QuoRem(bNum, bDiv, new(big.Int))
+	bTwice := new(big.Int).Lsh(bRem, 1)
+	cmp := bTwice.Cmp(bDiv)
+	roundUp := false
+	switch mode {
+	case RoundingHalfEven:
+		isOdd := new(big.Int).And(bQ, big.NewInt(1)).Int64() != 0
+		if cmp > 0 || (cmp == 0 && isOdd) {
+			roundUp = true
+		}
+	default:
+		if cmp >= 0 {
+			roundUp = true
+		}
+	}
+	if roundUp {
+		bQ.Add(bQ, big.NewInt(1))
+	}
+	if neg {
+		bQ.Neg(bQ)
+	}
+	if !bQ.IsInt64() {
+		return 0, fmt.Errorf("%w: product exceeds int64 minor units", ErrAmountOverflow)
+	}
+	return bQ.Int64(), nil
+}
+
+// ComputePercentDiscountMinorChecked computes round(subtotalMinor * pctRateE4 / 1_000_000) cleanly in big.Int.
+func ComputePercentDiscountMinorChecked(subtotalMinor, pctRateE4 int64, mode RoundingMode) (int64, error) {
+	if subtotalMinor == 0 || pctRateE4 == 0 {
+		return 0, nil
+	}
+	neg := (subtotalMinor < 0) != (pctRateE4 < 0)
+	bNum := new(big.Int).Mul(new(big.Int).SetUint64(absUint64(subtotalMinor)), new(big.Int).SetUint64(absUint64(pctRateE4)))
+	bDiv := big.NewInt(1_000_000)
+	bQ, bRem := new(big.Int).QuoRem(bNum, bDiv, new(big.Int))
+	rem := bRem.Int64()
+	twice := rem * 2
+	roundUp := false
+	switch mode {
+	case RoundingHalfEven:
+		isOdd := new(big.Int).And(bQ, big.NewInt(1)).Int64() != 0
+		if twice > 1_000_000 || (twice == 1_000_000 && isOdd) {
+			roundUp = true
+		}
+	default:
+		if twice >= 1_000_000 {
+			roundUp = true
+		}
+	}
+	if roundUp {
+		bQ.Add(bQ, big.NewInt(1))
+	}
+	if neg {
+		bQ.Neg(bQ)
+	}
+	if !bQ.IsInt64() {
+		return 0, fmt.Errorf("%w: percentage discount exceeds int64 minor units", ErrAmountOverflow)
 	}
 	return bQ.Int64(), nil
 }

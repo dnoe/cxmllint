@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -251,9 +252,14 @@ func checkStructureBounds(b []byte) error {
 	dec := xml.NewDecoder(bytes.NewReader(b))
 	dec.Strict = true
 	dec.Entity = map[string]string{}
+	dec.CharsetReader = cxmlCharsetReader
 	depth := 0
 	tokens := 0
 	rootSeen := false
+	rootClosed := false
+	headerCount := 0
+	inHeader := false
+	senderCount := 0
 	directiveCount := 0
 	for {
 		tok, err := dec.Token()
@@ -294,6 +300,9 @@ func checkStructureBounds(b []byte) error {
 				return fmt.Errorf("%w: non-cXML DTD URI %q", ErrDTDProhibited, uri)
 			}
 		case xml.StartElement:
+			if rootClosed {
+				return fmt.Errorf("%w: unexpected trailing element <%s> after </cXML>", ErrMalformedXML, t.Name.Local)
+			}
 			if !rootSeen {
 				rootSeen = true
 				if t.Name.Local != "cXML" {
@@ -307,14 +316,94 @@ func checkStructureBounds(b []byte) error {
 			if len(t.Attr) > MaxAttributesPerElem {
 				return fmt.Errorf("%w: attribute count %d exceeds limit %d", ErrMalformedXML, len(t.Attr), MaxAttributesPerElem)
 			}
+			if depth == 2 && t.Name.Local == "Header" {
+				headerCount++
+				if headerCount > 1 {
+					return fmt.Errorf("%w: multiple <Header> elements are prohibited", ErrMalformedXML)
+				}
+				inHeader = true
+			} else if inHeader && depth == 3 && t.Name.Local == "Sender" {
+				senderCount++
+				if senderCount > 1 {
+					return fmt.Errorf("%w: multiple <Sender> elements are prohibited", ErrMalformedXML)
+				}
+			}
+		case xml.CharData:
+			if rootClosed && len(bytes.TrimSpace(t)) > 0 {
+				return fmt.Errorf("%w: unexpected trailing character data after </cXML>", ErrMalformedXML)
+			}
 		case xml.EndElement:
+			if inHeader && depth == 2 && t.Name.Local == "Header" {
+				inHeader = false
+			}
 			depth--
+			if depth == 0 && rootSeen {
+				rootClosed = true
+			}
 		}
 	}
 	if !rootSeen {
 		return fmt.Errorf("%w: missing root <cXML> element", ErrMalformedXML)
 	}
 	return nil
+}
+
+var cp1252Table = [32]rune{
+	0x20AC, 0xFFFD, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+	0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0xFFFD, 0x017D, 0xFFFD,
+	0xFFFD, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+	0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0xFFFD, 0x017E, 0x0178,
+}
+
+type singleByteUTF8Reader struct {
+	r      io.Reader
+	is1252 bool
+	raw    [1024]byte
+	out    []byte
+}
+
+func (s *singleByteUTF8Reader) Read(p []byte) (int, error) {
+	if len(s.out) == 0 {
+		n, err := s.r.Read(s.raw[:])
+		if n > 0 {
+			var encBuf [utf8.UTFMax]byte
+			for i := 0; i < n; i++ {
+				b := s.raw[i]
+				if b < 0x80 {
+					s.out = append(s.out, b)
+					continue
+				}
+				var r rune
+				if s.is1252 && b >= 0x80 && b <= 0x9F {
+					r = cp1252Table[b-0x80]
+				} else {
+					r = rune(b)
+				}
+				w := utf8.EncodeRune(encBuf[:], r)
+				s.out = append(s.out, encBuf[:w]...)
+			}
+		}
+		if len(s.out) == 0 {
+			return 0, err
+		}
+	}
+	copied := copy(p, s.out)
+	s.out = s.out[copied:]
+	return copied, nil
+}
+
+// cxmlCharsetReader transcodes common legacy cXML encodings (US-ASCII, ISO-8859-1, Windows-1252) to UTF-8.
+func cxmlCharsetReader(charset string, input io.Reader) (io.Reader, error) {
+	switch strings.ToLower(strings.TrimSpace(charset)) {
+	case "", "utf-8", "utf8", "us-ascii", "ascii":
+		return input, nil
+	case "iso-8859-1", "iso8859-1", "latin1", "latin-1", "iso_8859-1":
+		return &singleByteUTF8Reader{r: input, is1252: false}, nil
+	case "windows-1252", "cp1252":
+		return &singleByteUTF8Reader{r: input, is1252: true}, nil
+	default:
+		return nil, fmt.Errorf("unsupported XML charset %q", charset)
+	}
 }
 
 func asciiLower(b byte) byte {

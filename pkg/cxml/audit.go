@@ -2,7 +2,9 @@ package cxml
 
 import (
 	"fmt"
+	"slices"
 	"strings"
+	"time"
 )
 
 // AuditOptions controls cXML auditing behavior.
@@ -10,12 +12,33 @@ type AuditOptions struct {
 	Rounding RoundingMode
 }
 
+func isValidCXMLTimestamp(ts string) bool {
+	s := strings.TrimSpace(ts)
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05-0700",
+		"2006-01-02",
+	} {
+		if _, err := time.Parse(layout, s); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // Audit runs deterministic structural and exact int64 mathematical verification on doc.
+// Re-running Audit on a previously parsed document is idempotent.
 func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 	if doc == nil {
 		return nil
 	}
-	diags := append([]Diagnostic(nil), doc.Diagnostics...)
+	var diags []Diagnostic
+	if doc.ParseDiagnostics != nil {
+		diags = slices.Clone(doc.ParseDiagnostics)
+	} else {
+		diags = slices.Clone(doc.Diagnostics)
+	}
 	hasOverflow := false
 	for _, d := range diags {
 		if d.Code == "ERR_AMOUNT_OVERFLOW" {
@@ -38,6 +61,13 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 			Code:     "WARN_MISSING_TIMESTAMP",
 			Field:    "cXML.timestamp",
 			Message:  "cXML root element is missing timestamp attribute.",
+		})
+	} else if !isValidCXMLTimestamp(doc.Timestamp) {
+		diags = append(diags, Diagnostic{
+			Severity: "warning",
+			Code:     "WARN_INVALID_TIMESTAMP",
+			Field:    "cXML.timestamp",
+			Message:  fmt.Sprintf("cXML timestamp %q does not follow ISO 8601 format.", doc.Timestamp),
 		})
 	}
 
@@ -82,7 +112,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 						Message:  fmt.Sprintf("Line %d currency %s does not match header currency %s.", it.LineNumber, it.Currency, po.Currency),
 					})
 				}
-				if it.QuantityE4 <= 0 {
+				if !it.HasInvalidQty && it.QuantityE4 <= 0 {
 					diags = append(diags, Diagnostic{
 						Severity: "error",
 						Code:     "ERR_NEGATIVE_QUANTITY",
@@ -92,7 +122,15 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					})
 				}
 			}
-			if !po.Reconciled || hasOverflow {
+			if !po.HasReportedTotal {
+				po.Reconciled = false
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_TOTAL",
+					Field:    "PunchOutOrderMessageHeader.Total",
+					Message:  "PunchOutOrderMessageHeader is missing required Total/Money amount.",
+				})
+			} else if !po.Reconciled || hasOverflow {
 				po.Reconciled = false
 				diags = append(diags, Diagnostic{
 					Severity: "error",
@@ -136,7 +174,15 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					})
 				}
 			}
-			if !ord.Reconciled || hasOverflow {
+			if !ord.HasReportedTotal {
+				ord.Reconciled = false
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_TOTAL",
+					Field:    "OrderRequestHeader.Total",
+					Message:  "OrderRequestHeader is missing required Total/Money amount.",
+				})
+			} else if !ord.Reconciled || hasOverflow {
 				ord.Reconciled = false
 				diags = append(diags, Diagnostic{
 					Severity: "error",
@@ -152,7 +198,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 
 	case DocInvoiceDetailRequest:
 		if inv := doc.Invoice; inv != nil {
-			isCredit := strings.EqualFold(inv.Purpose, "creditMemo")
+			isCredit := strings.EqualFold(inv.Purpose, "creditMemo") || strings.EqualFold(inv.Purpose, "lineLevelCreditMemo")
 			if strings.TrimSpace(inv.InvoiceID) == "" {
 				diags = append(diags, Diagnostic{
 					Severity: "error",
@@ -171,7 +217,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 						Message:  fmt.Sprintf("Invoice line %d currency %s does not match summary currency %s.", it.InvoiceLineNumber, it.Currency, inv.Currency),
 					})
 				}
-				if !isCredit && it.QuantityE4 < 0 {
+				if !it.HasInvalidQty && !isCredit && it.QuantityE4 < 0 {
 					diags = append(diags, Diagnostic{
 						Severity: "error",
 						Code:     "ERR_NEGATIVE_QUANTITY",
@@ -197,8 +243,14 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 						),
 					})
 				}
+				expectedGross, gErr := AddInt64Checked(it.ReportedSubtotalMinor, it.TaxMinor)
+				if gErr == nil {
+					expectedGross, gErr = AddInt64Checked(expectedGross, it.LineShippingMinor)
+				}
+				if gErr == nil {
+					expectedGross, gErr = AddInt64Checked(expectedGross, it.LineSpecialHandlingMinor)
+				}
 				if it.HasGross {
-					expectedGross, gErr := AddInt64Checked(it.ReportedSubtotalMinor, it.TaxMinor)
 					if gErr != nil {
 						hasOverflow = true
 						diags = append(diags, Diagnostic{
@@ -215,7 +267,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 							Line:     it.InvoiceLineNumber,
 							Field:    "InvoiceDetailItem.GrossAmount",
 							Message: fmt.Sprintf(
-								"Line %d reported gross %s differs from subtotal + tax (%s).",
+								"Line %d reported gross %s differs from subtotal + tax + shipping + handling (%s).",
 								it.InvoiceLineNumber,
 								FormatMinor(it.ReportedGrossMinor, it.Currency),
 								FormatMinor(expectedGross, it.Currency),
@@ -224,7 +276,11 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					}
 				}
 				if it.HasNet {
-					expectedNet, nErr := AddInt64Checked(it.ReportedSubtotalMinor, it.TaxMinor)
+					var expectedNet int64
+					nErr := gErr
+					if nErr == nil {
+						expectedNet, nErr = SubInt64Checked(expectedGross, it.LineDiscountMinor)
+					}
 					if nErr != nil {
 						hasOverflow = true
 						diags = append(diags, Diagnostic{
@@ -241,7 +297,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 							Line:     it.InvoiceLineNumber,
 							Field:    "InvoiceDetailItem.NetAmount",
 							Message: fmt.Sprintf(
-								"Line %d reported net %s differs from subtotal + tax (%s).",
+								"Line %d reported net %s differs from gross - discount (%s).",
 								it.InvoiceLineNumber,
 								FormatMinor(it.ReportedNetMinor, it.Currency),
 								FormatMinor(expectedNet, it.Currency),
@@ -253,7 +309,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 
 			sum := &inv.Summary
 			reconciled := !hasOverflow
-			if sum.ReportedSubtotalMinor != sum.ComputedSubtotalMinor {
+			if !(inv.IsHeaderLevel && len(inv.Items) == 0) && sum.ReportedSubtotalMinor != sum.ComputedSubtotalMinor {
 				reconciled = false
 				diags = append(diags, Diagnostic{
 					Severity: "error",
