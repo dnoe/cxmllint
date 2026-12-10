@@ -62,14 +62,13 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 		return info, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
 	}
 
-	lower := bytes.ToLower(trimmed)
 	for _, forbidden := range [][]byte{
 		[]byte("<!entity"),
 		[]byte("<!element"),
 		[]byte("<!attlist"),
 		[]byte("<!notation"),
 	} {
-		if bytes.Contains(lower, forbidden) {
+		if containsTagASCIIFold(trimmed, forbidden) {
 			return info, fmt.Errorf("%w: prohibited DTD declaration %q", ErrDTDProhibited, string(forbidden))
 		}
 	}
@@ -108,7 +107,7 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 			i += 9 + end + 2
 			continue
 		}
-		if len(lower[i:]) >= 9 && bytes.Equal(lower[i:i+9], []byte("<!doctype")) {
+		if hasPrefixASCIIFold(trimmed[i:], []byte("<!doctype")) {
 			doctypeCount++
 			if doctypeCount > 1 {
 				return info, fmt.Errorf("%w: multiple DOCTYPE declarations", ErrDTDProhibited)
@@ -316,6 +315,45 @@ func checkStructureBounds(b []byte) error {
 		return fmt.Errorf("%w: missing root <cXML> element", ErrMalformedXML)
 	}
 	return nil
+}
+
+func asciiLower(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
+
+func hasPrefixASCIIFold(s, prefix []byte) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := range prefix {
+		if asciiLower(s[i]) != asciiLower(prefix[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// containsTagASCIIFold checks for tag prefixes (e.g. "<!entity") without allocating a full lowercased copy.
+func containsTagASCIIFold(s, tagPrefix []byte) bool {
+	if len(tagPrefix) == 0 || len(s) < len(tagPrefix) {
+		return false
+	}
+	lead := tagPrefix[0]
+	for pos := 0; pos <= len(s)-len(tagPrefix); {
+		idx := bytes.IndexByte(s[pos:], lead)
+		if idx < 0 {
+			return false
+		}
+		pos += idx
+		if hasPrefixASCIIFold(s[pos:], tagPrefix) {
+			return true
+		}
+		pos++
+	}
+	return false
 }
 
 func isASCIIAlpha(c byte) bool {

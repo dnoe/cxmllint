@@ -440,7 +440,12 @@ type SimResult struct {
 func RunBuyerSimulation(cfg SimConfig) (*SimResult, error) {
 	cli := cfg.HTTPClient
 	if cli == nil {
-		cli = &http.Client{Timeout: 10 * time.Second}
+		cli = &http.Client{
+			Timeout: 10 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	buyerID := cfg.BuyerID
 	if buyerID == "" {

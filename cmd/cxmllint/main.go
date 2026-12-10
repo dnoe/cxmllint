@@ -22,19 +22,28 @@ import (
 )
 
 var (
-	version = "0.1.1"
+	version = "0.1.2"
 	commit  = "dev"
 )
 
 const defaultAPIEndpoint = "https://api.cxmlhook.dev"
 
+func noRedirectHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, &http.Client{Timeout: 30 * time.Second}))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, noRedirectHTTPClient()))
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClient *http.Client) int {
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 30 * time.Second}
+		httpClient = noRedirectHTTPClient()
 	}
 	if len(args) == 0 {
 		printUsage(stderr)

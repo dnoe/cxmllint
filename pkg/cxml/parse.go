@@ -143,7 +143,18 @@ func populateRequest(doc *Document, req *xmlRequest, opts ParseOptions) error {
 		su := req.StatusUpdateRequest
 		code := 0
 		if su.Status != nil {
-			code, _ = strconv.Atoi(strings.TrimSpace(su.Status.Code))
+			rawCode := strings.TrimSpace(su.Status.Code)
+			parsedCode, err := strconv.Atoi(rawCode)
+			if rawCode == "" || err != nil || parsedCode < 100 || parsedCode > 599 {
+				doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_INVALID_STATUS_CODE",
+					Field:    "StatusUpdateRequest.Status.code",
+					Message:  fmt.Sprintf("Invalid Status/@code %q.", su.Status.Code),
+				})
+			} else {
+				code = parsedCode
+			}
 		}
 		doc.StatusUpdate = &StatusUpdate{
 			DocumentPayloadID: strings.TrimSpace(su.DocumentReference.PayloadID),
@@ -172,7 +183,17 @@ func populateMessage(doc *Document, msg *xmlMessage, opts ParseOptions) error {
 }
 
 func populateResponse(doc *Document, resp *xmlResponse) {
-	code, _ := strconv.Atoi(strings.TrimSpace(resp.Status.Code))
+	rawCode := strings.TrimSpace(resp.Status.Code)
+	code, err := strconv.Atoi(rawCode)
+	if rawCode == "" || err != nil || code < 100 || code > 599 {
+		code = 0
+		doc.Diagnostics = append(doc.Diagnostics, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_INVALID_STATUS_CODE",
+			Field:    "Response.Status.code",
+			Message:  fmt.Sprintf("Invalid Status/@code %q.", resp.Status.Code),
+		})
+	}
 	r := &Response{
 		StatusCode: code,
 		StatusText: strings.TrimSpace(resp.Status.Text),
