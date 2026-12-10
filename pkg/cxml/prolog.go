@@ -74,18 +74,19 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 		}
 	}
 
-	// Scan <!DOCTYPE occurrences outside CDATA/comments, and disallow internal subsets.
+	// Scan <!DOCTYPE occurrences outside PIs, comments, and post-root CDATA; disallow internal subsets.
 	doctypeCount := 0
+	rootStarted := false
 	for i := 0; i < len(trimmed); i++ {
 		if trimmed[i] != '<' {
 			continue
 		}
-		if bytes.HasPrefix(trimmed[i:], []byte("<![CDATA[")) {
-			end := bytes.Index(trimmed[i+9:], []byte("]]>"))
+		if bytes.HasPrefix(trimmed[i:], []byte("<?")) {
+			end := bytes.Index(trimmed[i+2:], []byte("?>"))
 			if end < 0 {
-				return info, fmt.Errorf("%w: unterminated CDATA section", ErrMalformedXML)
+				return info, fmt.Errorf("%w: unterminated processing instruction", ErrMalformedXML)
 			}
-			i += 9 + end + 2
+			i += 2 + end + 1
 			continue
 		}
 		if bytes.HasPrefix(trimmed[i:], []byte("<!--")) {
@@ -94,6 +95,17 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 				return info, fmt.Errorf("%w: unterminated XML comment", ErrMalformedXML)
 			}
 			i += 4 + end + 2
+			continue
+		}
+		if bytes.HasPrefix(trimmed[i:], []byte("<![CDATA[")) {
+			if !rootStarted {
+				return info, fmt.Errorf("%w: CDATA section not permitted before root element", ErrDTDProhibited)
+			}
+			end := bytes.Index(trimmed[i+9:], []byte("]]>"))
+			if end < 0 {
+				return info, fmt.Errorf("%w: unterminated CDATA section", ErrMalformedXML)
+			}
+			i += 9 + end + 2
 			continue
 		}
 		if len(lower[i:]) >= 9 && bytes.Equal(lower[i:i+9], []byte("<!doctype")) {
@@ -125,6 +137,10 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 			info.DTDVersion = uriMatch[1]
 			info.DTDFile = uriMatch[2] + ".dtd"
 			i += endIdx
+			continue
+		}
+		if i+1 < len(trimmed) && (isASCIIAlpha(trimmed[i+1]) || trimmed[i+1] == '_' || trimmed[i+1] == ':') {
+			rootStarted = true
 		}
 	}
 
@@ -164,14 +180,15 @@ func scanDirectiveEnd(b []byte) (endIdx int, hasInternalSubset bool, ok bool) {
 }
 
 func checkEntityReferences(b []byte) error {
+	rootStarted := false
 	for i := 0; i < len(b); i++ {
 		if b[i] == '<' {
-			if bytes.HasPrefix(b[i:], []byte("<![CDATA[")) {
-				end := bytes.Index(b[i+9:], []byte("]]>"))
+			if bytes.HasPrefix(b[i:], []byte("<?")) {
+				end := bytes.Index(b[i+2:], []byte("?>"))
 				if end < 0 {
-					return fmt.Errorf("%w: unterminated CDATA section", ErrMalformedXML)
+					return fmt.Errorf("%w: unterminated processing instruction", ErrMalformedXML)
 				}
-				i += 9 + end + 2
+				i += 2 + end + 1
 				continue
 			}
 			if bytes.HasPrefix(b[i:], []byte("<!--")) {
@@ -181,6 +198,20 @@ func checkEntityReferences(b []byte) error {
 				}
 				i += 4 + end + 2
 				continue
+			}
+			if bytes.HasPrefix(b[i:], []byte("<![CDATA[")) {
+				if !rootStarted {
+					return fmt.Errorf("%w: CDATA section not permitted before root element", ErrDTDProhibited)
+				}
+				end := bytes.Index(b[i+9:], []byte("]]>"))
+				if end < 0 {
+					return fmt.Errorf("%w: unterminated CDATA section", ErrMalformedXML)
+				}
+				i += 9 + end + 2
+				continue
+			}
+			if i+1 < len(b) && (isASCIIAlpha(b[i+1]) || b[i+1] == '_' || b[i+1] == ':') {
+				rootStarted = true
 			}
 		}
 		if b[i] != '&' {
@@ -224,6 +255,7 @@ func checkStructureBounds(b []byte) error {
 	depth := 0
 	tokens := 0
 	rootSeen := false
+	directiveCount := 0
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -237,6 +269,31 @@ func checkStructureBounds(b []byte) error {
 			return fmt.Errorf("%w: XML token limit (%d) exceeded", ErrTooLarge, MaxXMLTokens)
 		}
 		switch t := tok.(type) {
+		case xml.Directive:
+			if rootSeen {
+				return fmt.Errorf("%w: directive not permitted after root element", ErrDTDProhibited)
+			}
+			directiveCount++
+			if directiveCount > 1 {
+				return fmt.Errorf("%w: multiple DOCTYPE declarations", ErrDTDProhibited)
+			}
+			declBytes := append([]byte("<!"), t...)
+			declBytes = append(declBytes, '>')
+			_, hasSubset, ok := scanDirectiveEnd(declBytes)
+			if !ok || hasSubset {
+				return fmt.Errorf("%w: internal DTD subset '[' is prohibited", ErrDTDProhibited)
+			}
+			m := cxmlDoctypeRe.FindStringSubmatch(string(declBytes))
+			if m == nil {
+				return fmt.Errorf("%w: non-canonical DOCTYPE declaration", ErrDTDProhibited)
+			}
+			uri := m[1]
+			if uri == "" {
+				uri = m[2]
+			}
+			if !cxmlDTDURIRe.MatchString(uri) {
+				return fmt.Errorf("%w: non-cXML DTD URI %q", ErrDTDProhibited, uri)
+			}
 		case xml.StartElement:
 			if !rootSeen {
 				rootSeen = true
@@ -259,6 +316,10 @@ func checkStructureBounds(b []byte) error {
 		return fmt.Errorf("%w: missing root <cXML> element", ErrMalformedXML)
 	}
 	return nil
+}
+
+func isASCIIAlpha(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 func isHexDigits(s string) bool {

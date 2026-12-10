@@ -16,6 +16,13 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 		return nil
 	}
 	diags := append([]Diagnostic(nil), doc.Diagnostics...)
+	hasOverflow := false
+	for _, d := range diags {
+		if d.Code == "ERR_AMOUNT_OVERFLOW" {
+			hasOverflow = true
+			break
+		}
+	}
 
 	if strings.TrimSpace(doc.PayloadID) == "" {
 		diags = append(diags, Diagnostic{
@@ -85,7 +92,8 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					})
 				}
 			}
-			if !po.Reconciled {
+			if !po.Reconciled || hasOverflow {
+				po.Reconciled = false
 				diags = append(diags, Diagnostic{
 					Severity: "error",
 					Code:     "ERR_SUMMARY_NET_MISMATCH",
@@ -128,7 +136,8 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					})
 				}
 			}
-			if !ord.Reconciled {
+			if !ord.Reconciled || hasOverflow {
+				ord.Reconciled = false
 				diags = append(diags, Diagnostic{
 					Severity: "error",
 					Code:     "ERR_SUMMARY_NET_MISMATCH",
@@ -189,8 +198,17 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					})
 				}
 				if it.HasGross {
-					expectedGross := it.ReportedSubtotalMinor + it.TaxMinor
-					if it.ReportedGrossMinor != expectedGross {
+					expectedGross, gErr := AddInt64Checked(it.ReportedSubtotalMinor, it.TaxMinor)
+					if gErr != nil {
+						hasOverflow = true
+						diags = append(diags, Diagnostic{
+							Severity: "error",
+							Code:     "ERR_AMOUNT_OVERFLOW",
+							Line:     it.InvoiceLineNumber,
+							Field:    "InvoiceDetailItem.GrossAmount",
+							Message:  fmt.Sprintf("Line %d gross amount overflows int64: %v", it.InvoiceLineNumber, gErr),
+						})
+					} else if it.ReportedGrossMinor != expectedGross {
 						diags = append(diags, Diagnostic{
 							Severity: "error",
 							Code:     "ERR_LINE_MATH_MISMATCH",
@@ -206,8 +224,17 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					}
 				}
 				if it.HasNet {
-					expectedNet := it.ReportedSubtotalMinor + it.TaxMinor
-					if it.ReportedNetMinor != expectedNet {
+					expectedNet, nErr := AddInt64Checked(it.ReportedSubtotalMinor, it.TaxMinor)
+					if nErr != nil {
+						hasOverflow = true
+						diags = append(diags, Diagnostic{
+							Severity: "error",
+							Code:     "ERR_AMOUNT_OVERFLOW",
+							Line:     it.InvoiceLineNumber,
+							Field:    "InvoiceDetailItem.NetAmount",
+							Message:  fmt.Sprintf("Line %d net amount overflows int64: %v", it.InvoiceLineNumber, nErr),
+						})
+					} else if it.ReportedNetMinor != expectedNet {
 						diags = append(diags, Diagnostic{
 							Severity: "error",
 							Code:     "ERR_LINE_MATH_MISMATCH",
@@ -225,7 +252,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 			}
 
 			sum := &inv.Summary
-			reconciled := true
+			reconciled := !hasOverflow
 			if sum.ReportedSubtotalMinor != sum.ComputedSubtotalMinor {
 				reconciled = false
 				diags = append(diags, Diagnostic{

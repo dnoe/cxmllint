@@ -1,0 +1,5 @@
+{
+  "name": "24_xxe_pi_cdata_bypass",
+  "kind": "security_error",
+  "expected_error": "ERR_XML_DTD_PROHIBITED"
+}

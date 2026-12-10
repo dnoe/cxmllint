@@ -134,16 +134,30 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 }
 
 func sanitizePartFilename(raw string) string {
-	s := strings.TrimSpace(raw)
+	s := stripControlChars(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, `"`, "")
+	s = strings.ReplaceAll(s, "\\", "/")
 	if s == "" {
 		return ""
 	}
-	s = strings.ReplaceAll(s, "\\", "/")
 	base := filepath.Base(s)
 	if base == "." || base == "/" || base == ".." {
 		return ""
 	}
 	return base
+}
+
+func stripControlChars(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < 0x20 || c == 0x7f {
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 // MarshalMultipartRelated builds an RFC 2387 multipart/related envelope carrying root cXML plus binary attachments.
@@ -165,16 +179,36 @@ func MarshalMultipartRelated(cxmlBytes []byte, attachments []MultipartPart) (con
 
 	for _, att := range attachments {
 		hdr := make(map[string][]string)
-		ct := strings.TrimSpace(att.ContentType)
-		if ct == "" {
-			ct = "application/octet-stream"
+		rawCT := strings.TrimSpace(att.ContentType)
+		if rawCT == "" {
+			rawCT = "application/octet-stream"
 		}
-		hdr["Content-Type"] = []string{ct}
+		if strings.ContainsAny(rawCT, "\r\n") {
+			return "", nil, fmt.Errorf("%w: invalid control character in attachment Content-Type", ErrInvalidMultipart)
+		}
+		mediaType, params, ctErr := mime.ParseMediaType(rawCT)
+		if ctErr != nil {
+			return "", nil, fmt.Errorf("%w: invalid attachment Content-Type %q: %v", ErrInvalidMultipart, rawCT, ctErr)
+		}
+		formattedCT := mime.FormatMediaType(mediaType, params)
+		if formattedCT == "" {
+			formattedCT = mediaType
+		}
+		hdr["Content-Type"] = []string{formattedCT}
 		if att.ContentID != "" {
-			hdr["Content-ID"] = []string{"<" + strings.Trim(att.ContentID, "<>") + ">"}
+			cid := strings.Trim(stripControlChars(strings.TrimSpace(att.ContentID)), "<>")
+			if strings.ContainsAny(att.ContentID, "\r\n") {
+				return "", nil, fmt.Errorf("%w: invalid control character in attachment Content-ID", ErrInvalidMultipart)
+			}
+			if cid != "" {
+				hdr["Content-ID"] = []string{"<" + cid + ">"}
+			}
 		}
 		if att.Filename != "" {
-			hdr["Content-Disposition"] = []string{fmt.Sprintf(`attachment; filename="%s"`, sanitizePartFilename(att.Filename))}
+			cleanName := sanitizePartFilename(att.Filename)
+			if cleanName != "" {
+				hdr["Content-Disposition"] = []string{mime.FormatMediaType("attachment", map[string]string{"filename": cleanName})}
+			}
 		}
 		pw, pErr := mw.CreatePart(hdr)
 		if pErr != nil {

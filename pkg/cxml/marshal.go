@@ -254,7 +254,7 @@ func writePunchOutOrderMessage(buf *bytes.Buffer, po *PunchOutOrder, lang string
 		opAllowed = "create"
 	}
 	totalStr := FormatMinor(po.ComputedTotalMin, po.Currency)
-	if po.ReportedTotalMin != 0 && po.ReportedTotalMin != po.ComputedTotalMin {
+	if po.HasReportedTotal || po.ReportedTotalMin != 0 {
 		totalStr = FormatMinor(po.ReportedTotalMin, po.Currency)
 	}
 	buf.WriteString(fmt.Sprintf(`      <PunchOutOrderMessageHeader operationAllowed="%s">`+"\n", xmlEscapeAttr(opAllowed)))
@@ -313,7 +313,7 @@ func writeOrderRequest(buf *bytes.Buffer, o *Order, lang string) {
 	buf.WriteString(fmt.Sprintf(`      <OrderRequestHeader orderID="%s" orderDate="%s" type="%s" orderType="%s">`+"\n",
 		xmlEscapeAttr(o.OrderID), xmlEscapeAttr(o.OrderDate), xmlEscapeAttr(typ), xmlEscapeAttr(ordType)))
 	totalStr := FormatMinor(o.ComputedTotalMin, o.Currency)
-	if o.ReportedTotalMin != 0 && o.ReportedTotalMin != o.ComputedTotalMin {
+	if o.HasReportedTotal || o.ReportedTotalMin != 0 {
 		totalStr = FormatMinor(o.ReportedTotalMin, o.Currency)
 	}
 	buf.WriteString(fmt.Sprintf(`        <Total><Money currency="%s">%s</Money></Total>`+"\n", xmlEscapeAttr(o.Currency), xmlEscapeText(totalStr)))
@@ -497,45 +497,56 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 	writeExtrinsics(buf, "        ", inv.Extrinsics)
 	buf.WriteString("      </InvoiceDetailRequestHeader>\n")
 
-	buf.WriteString("      <InvoiceDetailOrder>\n")
-	buf.WriteString("        <InvoiceDetailOrderInfo>\n")
-	writeOrderReference(buf, "          ", inv.OrderID, inv.OrderDate, inv.OrderPayloadRef)
-	buf.WriteString("        </InvoiceDetailOrderInfo>\n")
-	for _, it := range inv.Items {
-		cur := it.Currency
-		if cur == "" {
-			cur = inv.Currency
-		}
-		buf.WriteString(fmt.Sprintf(`        <InvoiceDetailItem invoiceLineNumber="%d" quantity="%s">`+"\n",
-			it.InvoiceLineNumber, xmlEscapeAttr(trimDecimalZeroes(FormatE4(it.QuantityE4)))))
-		buf.WriteString(fmt.Sprintf("          <UnitOfMeasure>%s</UnitOfMeasure>\n", xmlEscapeText(it.UnitOfMeasure)))
-		buf.WriteString(fmt.Sprintf(`          <UnitPrice><Money currency="%s">%s</Money></UnitPrice>`+"\n",
-			xmlEscapeAttr(cur), xmlEscapeText(trimPriceMin2(FormatE4(it.UnitPriceE4)))))
-		refLN := it.ReferenceLineNumber
-		if refLN <= 0 {
-			refLN = it.InvoiceLineNumber
-		}
-		buf.WriteString(fmt.Sprintf(`          <InvoiceDetailItemReference lineNumber="%d">`+"\n", refLN))
-		buf.WriteString(fmt.Sprintf("            <ItemID><SupplierPartID>%s</SupplierPartID></ItemID>\n", xmlEscapeText(it.SupplierPartID)))
-		buf.WriteString(fmt.Sprintf(`            <Description xml:lang="%s">%s</Description>`+"\n", xmlEscapeAttr(lang), xmlEscapeText(it.Description)))
-		buf.WriteString("          </InvoiceDetailItemReference>\n")
-		buf.WriteString(fmt.Sprintf(`          <SubtotalAmount><Money currency="%s">%s</Money></SubtotalAmount>`+"\n",
-			xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.ReportedSubtotalMinor, cur))))
-		if it.HasTax || it.TaxMinor != 0 || len(it.TaxDetails) > 0 {
-			writeTax(buf, "          ", cur, it.TaxMinor, it.TaxDetails, lang)
-		}
-		if it.HasGross {
-			buf.WriteString(fmt.Sprintf(`          <GrossAmount><Money currency="%s">%s</Money></GrossAmount>`+"\n",
-				xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.ReportedGrossMinor, cur))))
-		}
-		if it.HasNet {
-			buf.WriteString(fmt.Sprintf(`          <NetAmount><Money currency="%s">%s</Money></NetAmount>`+"\n",
-				xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.ReportedNetMinor, cur))))
-		}
-		writeExtrinsics(buf, "          ", it.Extrinsics)
-		buf.WriteString("        </InvoiceDetailItem>\n")
+	orders := inv.Orders
+	if len(orders) == 0 {
+		orders = []InvoiceOrder{{
+			OrderID:         inv.OrderID,
+			OrderDate:       inv.OrderDate,
+			OrderPayloadRef: inv.OrderPayloadRef,
+			Items:           inv.Items,
+		}}
 	}
-	buf.WriteString("      </InvoiceDetailOrder>\n")
+	for _, ord := range orders {
+		buf.WriteString("      <InvoiceDetailOrder>\n")
+		buf.WriteString("        <InvoiceDetailOrderInfo>\n")
+		writeOrderReference(buf, "          ", ord.OrderID, ord.OrderDate, ord.OrderPayloadRef)
+		buf.WriteString("        </InvoiceDetailOrderInfo>\n")
+		for _, it := range ord.Items {
+			cur := it.Currency
+			if cur == "" {
+				cur = inv.Currency
+			}
+			buf.WriteString(fmt.Sprintf(`        <InvoiceDetailItem invoiceLineNumber="%d" quantity="%s">`+"\n",
+				it.InvoiceLineNumber, xmlEscapeAttr(trimDecimalZeroes(FormatE4(it.QuantityE4)))))
+			buf.WriteString(fmt.Sprintf("          <UnitOfMeasure>%s</UnitOfMeasure>\n", xmlEscapeText(it.UnitOfMeasure)))
+			buf.WriteString(fmt.Sprintf(`          <UnitPrice><Money currency="%s">%s</Money></UnitPrice>`+"\n",
+				xmlEscapeAttr(cur), xmlEscapeText(trimPriceMin2(FormatE4(it.UnitPriceE4)))))
+			refLN := it.ReferenceLineNumber
+			if refLN <= 0 {
+				refLN = it.InvoiceLineNumber
+			}
+			buf.WriteString(fmt.Sprintf(`          <InvoiceDetailItemReference lineNumber="%d">`+"\n", refLN))
+			buf.WriteString(fmt.Sprintf("            <ItemID><SupplierPartID>%s</SupplierPartID></ItemID>\n", xmlEscapeText(it.SupplierPartID)))
+			buf.WriteString(fmt.Sprintf(`            <Description xml:lang="%s">%s</Description>`+"\n", xmlEscapeAttr(lang), xmlEscapeText(it.Description)))
+			buf.WriteString("          </InvoiceDetailItemReference>\n")
+			buf.WriteString(fmt.Sprintf(`          <SubtotalAmount><Money currency="%s">%s</Money></SubtotalAmount>`+"\n",
+				xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.ReportedSubtotalMinor, cur))))
+			if it.HasTax || it.TaxMinor != 0 || len(it.TaxDetails) > 0 {
+				writeTax(buf, "          ", cur, it.TaxMinor, it.TaxDetails, lang)
+			}
+			if it.HasGross {
+				buf.WriteString(fmt.Sprintf(`          <GrossAmount><Money currency="%s">%s</Money></GrossAmount>`+"\n",
+					xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.ReportedGrossMinor, cur))))
+			}
+			if it.HasNet {
+				buf.WriteString(fmt.Sprintf(`          <NetAmount><Money currency="%s">%s</Money></NetAmount>`+"\n",
+					xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.ReportedNetMinor, cur))))
+			}
+			writeExtrinsics(buf, "          ", it.Extrinsics)
+			buf.WriteString("        </InvoiceDetailItem>\n")
+		}
+		buf.WriteString("      </InvoiceDetailOrder>\n")
+	}
 
 	sum := inv.Summary
 	cur := sum.Currency

@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 
 	"github.com/dnoe/cxmllint/pkg/cxml"
@@ -46,6 +47,7 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 
 	var stack []string
 	var attrNameStack []string
+	var sensitiveKindStack []string
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -67,6 +69,7 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 				}
 			}
 			attrNameStack = append(attrNameStack, attrVal)
+			sensitiveKindStack = append(sensitiveKindStack, classifySensitiveElement(local, attrVal))
 
 			out.WriteByte('<')
 			out.WriteString(formatName(t.Name))
@@ -88,26 +91,66 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
 				attrNameStack = attrNameStack[:len(attrNameStack)-1]
+				sensitiveKindStack = sensitiveKindStack[:len(sensitiveKindStack)-1]
 			}
 			out.WriteString("</")
 			out.WriteString(formatName(t.Name))
 			out.WriteByte('>')
 
 		case xml.CharData:
-			text := string(t)
-			trimmed := strings.TrimSpace(text)
-			if trimmed == "" || len(stack) == 0 {
-				_ = xml.EscapeText(&out, t)
+			if len(stack) == 0 {
 				continue
 			}
-			masked := maskElementText(stack, attrNameStack, trimmed, salt, &sum)
+			text := string(t)
+			trimmed := strings.TrimSpace(text)
+			if trimmed == "" {
+				out.Write(t)
+				continue
+			}
+			masked := maskElementText(stack, attrNameStack, sensitiveKindStack, trimmed, salt, &sum)
 			_ = xml.EscapeText(&out, []byte(masked))
 		}
 	}
 	return out.Bytes(), sum, nil
 }
 
-func maskElementText(stack, attrs []string, val, salt string, sum *RedactSummary) string {
+func classifySensitiveElement(local, attrName string) string {
+	switch local {
+	case "SharedSecret", "CredentialMac", "DigitalSignature":
+		return "secret"
+	case "Extrinsic":
+		if isSensitiveExtrinsicName(attrName) {
+			return "extrinsic"
+		}
+	}
+	return ""
+}
+
+func isSensitiveExtrinsicName(raw string) bool {
+	name := strings.ToLower(strings.TrimSpace(raw))
+	for _, kw := range []string{
+		"email", "user", "name", "secret", "token", "phone",
+		"password", "pwd", "pass", "key", "auth", "session", "cookie", "credential", "mac",
+	} {
+		if strings.Contains(name, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func maskElementText(stack, attrs, sensitiveKinds []string, val, salt string, sum *RedactSummary) string {
+	for i := len(sensitiveKinds) - 1; i >= 0; i-- {
+		switch sensitiveKinds[i] {
+		case "secret":
+			sum.SharedSecretsMasked++
+			return "REDACTED-SECRET"
+		case "extrinsic":
+			sum.ContactsMasked++
+			return "EXT-" + shortHash(salt, val)
+		}
+	}
+
 	cur := stack[len(stack)-1]
 	parent := ""
 	if len(stack) >= 2 {
@@ -115,21 +158,25 @@ func maskElementText(stack, attrs []string, val, salt string, sum *RedactSummary
 	}
 
 	switch cur {
-	case "SharedSecret":
-		sum.SharedSecretsMasked++
-		return "REDACTED-SECRET"
 	case "Identity":
 		sum.IdentitiesMasked++
 		return "ID-" + shortHash(salt, val)
 	case "BuyerCookie":
 		sum.CookiesMasked++
 		return "COOKIE-" + shortHash(salt, val)
+	case "URL":
+		if parent == "BrowserFormPost" || parent == "StartPage" || parent == "SupplierSetup" {
+			return sanitizeReturnURL(val, sum)
+		}
 	case "Email":
 		sum.ContactsMasked++
 		return "user-" + shortHash(salt, val) + "@redacted.invalid"
 	case "AreaOrCityCode":
 		sum.ContactsMasked++
 		return "000"
+	case "Extension":
+		sum.ContactsMasked++
+		return "0000"
 	case "Number":
 		if parent == "TelephoneNumber" {
 			sum.ContactsMasked++
@@ -149,6 +196,9 @@ func maskElementText(stack, attrs []string, val, salt string, sum *RedactSummary
 	case "City":
 		sum.AddressesMasked++
 		return "Redacted City"
+	case "State":
+		sum.AddressesMasked++
+		return "XX"
 	case "PostalCode":
 		sum.AddressesMasked++
 		return "00000"
@@ -156,15 +206,27 @@ func maskElementText(stack, attrs []string, val, salt string, sum *RedactSummary
 		sum.CommentsMasked++
 		return "[REDACTED COMMENTS len=" + fmt.Sprintf("%d", len(val)) + "]"
 	case "Extrinsic":
-		if len(attrs) > 0 {
-			name := strings.ToLower(attrs[len(attrs)-1])
-			if strings.Contains(name, "email") || strings.Contains(name, "user") || strings.Contains(name, "name") || strings.Contains(name, "secret") || strings.Contains(name, "token") || strings.Contains(name, "phone") {
-				sum.ContactsMasked++
-				return "EXT-" + shortHash(salt, val)
-			}
+		if len(attrs) > 0 && isSensitiveExtrinsicName(attrs[len(attrs)-1]) {
+			sum.ContactsMasked++
+			return "EXT-" + shortHash(salt, val)
 		}
 	}
 	return val
+}
+
+func sanitizeReturnURL(raw string, sum *RedactSummary) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		sum.CookiesMasked++
+		return "https://redacted.invalid/url"
+	}
+	if u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+		sum.CookiesMasked++
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.Fragment = ""
+	return u.String()
 }
 
 func formatName(n xml.Name) string {

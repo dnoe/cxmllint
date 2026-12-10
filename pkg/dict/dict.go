@@ -28,11 +28,11 @@ var statusCodes = map[string]Entry{
 	"412": {Kind: "status_code", Code: "412", Name: "Precondition Failed", Description: "Document cannot transition in current PO/shipment lifecycle state.", Standard: "cXML 1.2"},
 	"417": {Kind: "status_code", Code: "417", Name: "Expectation Failed", Description: "Requested cXML DTD version or capability unsupported.", Standard: "cXML 1.2"},
 	"450": {Kind: "status_code", Code: "450", Name: "Not Implemented", Description: "Receiver does not implement this cXML Request type.", Standard: "cXML 1.2"},
-	"475": {Kind: "status_code", Code: "475", Name: "Signature Verification Failed", Description: "Digital signature validation failed on signed cXML document.", Standard: "cXML 1.2"},
-	"476": {Kind: "status_code", Code: "476", Name: "Certificate Expired", Description: "Partner certificate expired.", Standard: "cXML 1.2"},
-	"477": {Kind: "status_code", Code: "477", Name: "Certificate Invalid", Description: "Partner certificate untrusted or revoked.", Standard: "cXML 1.2"},
+	"475": {Kind: "status_code", Code: "475", Name: "Signature Required", Description: "Digital signature required on cXML document.", Standard: "cXML 1.2"},
+	"476": {Kind: "status_code", Code: "476", Name: "Signature Verification Failed", Description: "Digital signature verification failed on signed cXML document.", Standard: "cXML 1.2"},
+	"477": {Kind: "status_code", Code: "477", Name: "Signature Unacceptable", Description: "Digital signature or signer certificate is untrusted, expired, or unacceptable.", Standard: "cXML 1.2"},
 	"500": {Kind: "status_code", Code: "500", Name: "Internal Server Error", Description: "Receiver encountered an unexpected server fault.", Standard: "cXML 1.2"},
-	"550": {Kind: "status_code", Code: "550", Name: "Unknown Identity", Description: "Buyer/Supplier Credential Identity not provisioned.", Standard: "cXML 1.2"},
+	"550": {Kind: "status_code", Code: "550", Name: "Unable to reach cXML server", Description: "Transient network or routing failure reaching the target cXML server; retry later.", Standard: "cXML 1.2"},
 	"560": {Kind: "status_code", Code: "560", Name: "Temporary Downstream Failure", Description: "Downstream ERP temporarily unavailable; retry safe.", Standard: "cXML 1.2"},
 }
 

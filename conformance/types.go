@@ -14,7 +14,7 @@ type GoldenExpectation struct {
 	ShipmentID      string            `json:"shipment_id,omitempty"`
 	BuyerCookie     string            `json:"buyer_cookie,omitempty"`
 	Currency        string            `json:"currency,omitempty"`
-	MinorUnitScale  int               `json:"minor_unit_scale,omitempty"`
+	MinorUnitScale  *int              `json:"minor_unit_scale,omitempty"`
 	Reconciled      *bool             `json:"reconciled,omitempty"`
 	ItemCount       int               `json:"item_count,omitempty"`
 	SubtotalMinor   *int64            `json:"subtotal_minor,omitempty"`

@@ -10,7 +10,7 @@ import (
 )
 
 var (
-	version = "0.1.0"
+	version = "0.1.1"
 	commit  = "dev"
 )
 
@@ -37,6 +37,10 @@ func main() {
 				fmt.Fprintf(os.Stdout, "  [PASS] %s\n", r.Name)
 			}
 		}
+	}
+	if len(rep.Results) == 0 {
+		fmt.Fprintf(os.Stderr, "cxmlconform: no conformance fixtures matched filter %q\n", *filter)
+		os.Exit(1)
 	}
 	if rep.Failed > 0 {
 		os.Exit(1)

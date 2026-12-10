@@ -265,6 +265,7 @@ func mapPunchOutOrderMessage(p *xmlPunchOutOrderMessage, opts ParseOptions) (*Pu
 		})
 	}
 	scale := CurrencyScale(currency)
+	hasRepTotal := strings.TrimSpace(p.Header.Total.Money.Amount) != ""
 	repTotal, err := parseMoneyOrWarn(p.Header.Total.Money.Amount, currency, 0, "PunchOutOrderMessageHeader.Total", &diags)
 	if err != nil {
 		repTotal = 0
@@ -275,11 +276,13 @@ func mapPunchOutOrderMessage(p *xmlPunchOutOrderMessage, opts ParseOptions) (*Pu
 		OperationAllowed: strings.TrimSpace(p.Header.OperationAllowed),
 		Currency:         currency,
 		MinorUnitScale:   scale,
+		HasReportedTotal: hasRepTotal,
 		ReportedTotalMin: repTotal,
 		ReportedTotal:    FormatMinor(repTotal, currency),
 	}
 
 	var sumMin int64
+	hasOverflow := false
 	for idx, it := range p.Items {
 		lineNo := idx + 1
 		qtyE4, err := ParseDecimalE4(it.Quantity)
@@ -306,8 +309,30 @@ func mapPunchOutOrderMessage(p *xmlPunchOutOrderMessage, opts ParseOptions) (*Pu
 		if itemCur == "" {
 			itemCur = currency
 		}
-		lineMin := MultiplyQtyPriceMinor(qtyE4, priceE4, scale, opts.Rounding)
-		sumMin += lineMin
+		lineMin, mErr := MultiplyQtyPriceMinorChecked(qtyE4, priceE4, scale, opts.Rounding)
+		if mErr != nil {
+			hasOverflow = true
+			diags = append(diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_AMOUNT_OVERFLOW",
+				Line:     lineNo,
+				Field:    "ItemIn",
+				Message:  fmt.Sprintf("Line %d amount overflows int64: %v", lineNo, mErr),
+			})
+		} else {
+			var addErr error
+			sumMin, addErr = AddInt64Checked(sumMin, lineMin)
+			if addErr != nil {
+				hasOverflow = true
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_AMOUNT_OVERFLOW",
+					Line:     lineNo,
+					Field:    "PunchOutOrderMessageHeader.Total",
+					Message:  fmt.Sprintf("PunchOut cart sum overflows int64 at line %d: %v", lineNo, addErr),
+				})
+			}
+		}
 
 		unspsc, classDom := firstClassification(it.ItemDetail.Classifications)
 		leadTime, _ := strconv.Atoi(strings.TrimSpace(it.ItemDetail.LeadTime))
@@ -336,7 +361,7 @@ func mapPunchOutOrderMessage(p *xmlPunchOutOrderMessage, opts ParseOptions) (*Pu
 	}
 	out.ComputedTotalMin = sumMin
 	out.ComputedTotal = FormatMinor(sumMin, currency)
-	out.Reconciled = out.ReportedTotalMin == out.ComputedTotalMin
+	out.Reconciled = !hasOverflow && out.ReportedTotalMin == out.ComputedTotalMin
 	return out, diags, nil
 }
 
@@ -357,6 +382,7 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 		})
 	}
 	scale := CurrencyScale(currency)
+	hasRepTotal := strings.TrimSpace(hdr.Total.Money.Amount) != ""
 	repTotal, _ := parseMoneyOrWarn(hdr.Total.Money.Amount, currency, 0, "OrderRequestHeader.Total", &diags)
 	var shippingMin, taxMin int64
 	if hdr.Shipping != nil {
@@ -377,6 +403,7 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 		OrderType:        strings.TrimSpace(hdr.OrderType),
 		Currency:         currency,
 		MinorUnitScale:   scale,
+		HasReportedTotal: hasRepTotal,
 		ReportedTotalMin: repTotal,
 		ReportedTotal:    FormatMinor(repTotal, currency),
 		ShippingMinor:    shippingMin,
@@ -400,6 +427,7 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 	}
 
 	var subMin int64
+	hasOverflow := false
 	for idx, it := range o.Items {
 		lineNo := idx + 1
 		if parsedLN, err := strconv.Atoi(strings.TrimSpace(it.LineNumber)); err == nil && parsedLN > 0 {
@@ -429,8 +457,30 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 		if itemCur == "" {
 			itemCur = currency
 		}
-		lineMin := MultiplyQtyPriceMinor(qtyE4, priceE4, scale, opts.Rounding)
-		subMin += lineMin
+		lineMin, mErr := MultiplyQtyPriceMinorChecked(qtyE4, priceE4, scale, opts.Rounding)
+		if mErr != nil {
+			hasOverflow = true
+			diags = append(diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_AMOUNT_OVERFLOW",
+				Line:     lineNo,
+				Field:    "ItemOut",
+				Message:  fmt.Sprintf("Order line %d amount overflows int64: %v", lineNo, mErr),
+			})
+		} else {
+			var addErr error
+			subMin, addErr = AddInt64Checked(subMin, lineMin)
+			if addErr != nil {
+				hasOverflow = true
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_AMOUNT_OVERFLOW",
+					Line:     lineNo,
+					Field:    "OrderRequestHeader.Total",
+					Message:  fmt.Sprintf("Order subtotal overflows int64 at line %d: %v", lineNo, addErr),
+				})
+			}
+		}
 
 		unspsc, classDom := firstClassification(it.ItemDetail.Classifications)
 		extrinsics := mergeExtrinsics(mapExtrinsics(it.Extrinsics), mapExtrinsics(it.ItemDetail.Extrinsics))
@@ -459,9 +509,22 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 	}
 	out.ComputedSubMin = subMin
 	out.ComputedSub = FormatMinor(subMin, currency)
-	out.ComputedTotalMin = subMin + shippingMin + taxMin
+	totalMin, addErr := AddInt64Checked(subMin, shippingMin)
+	if addErr == nil {
+		totalMin, addErr = AddInt64Checked(totalMin, taxMin)
+	}
+	if addErr != nil {
+		hasOverflow = true
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_AMOUNT_OVERFLOW",
+			Field:    "OrderRequestHeader.Total",
+			Message:  fmt.Sprintf("Order computed total overflows int64: %v", addErr),
+		})
+	}
+	out.ComputedTotalMin = totalMin
 	out.ComputedTotal = FormatMinor(out.ComputedTotalMin, currency)
-	out.Reconciled = out.ReportedTotalMin == out.ComputedTotalMin
+	out.Reconciled = !hasOverflow && out.ReportedTotalMin == out.ComputedTotalMin
 	return out, diags, nil
 }
 
@@ -648,16 +711,21 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 
 	var computedSub int64
 	totalItems := 0
+	var parsedOrders []InvoiceOrder
 	for _, ord := range inv.Orders {
+		ordID := strings.TrimSpace(ord.OrderInfo.OrderReference.OrderID)
+		ordDate := strings.TrimSpace(ord.OrderInfo.OrderReference.OrderDate)
+		ordPayloadRef := strings.TrimSpace(ord.OrderInfo.OrderReference.DocumentReference.PayloadID)
 		if out.OrderID == "" {
-			out.OrderID = strings.TrimSpace(ord.OrderInfo.OrderReference.OrderID)
-			out.OrderDate = strings.TrimSpace(ord.OrderInfo.OrderReference.OrderDate)
-			out.OrderPayloadRef = strings.TrimSpace(ord.OrderInfo.OrderReference.DocumentReference.PayloadID)
+			out.OrderID = ordID
+			out.OrderDate = ordDate
+			out.OrderPayloadRef = ordPayloadRef
 		}
 		totalItems += len(ord.Items)
 		if totalItems > MaxLineItems {
 			return nil, nil, fmt.Errorf("%w: invoice items exceed %d", ErrTooLarge, MaxLineItems)
 		}
+		var orderItems []InvoiceItem
 		for idx, it := range ord.Items {
 			ln := idx + 1
 			if parsed, err := strconv.Atoi(strings.TrimSpace(it.InvoiceLineNumber)); err == nil && parsed > 0 {
@@ -694,12 +762,31 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 				itemCur = currency
 			}
 
-			compSub := MultiplyQtyPriceMinor(qtyE4, priceE4, scale, opts.Rounding)
+			compSub, mErr := MultiplyQtyPriceMinorChecked(qtyE4, priceE4, scale, opts.Rounding)
+			if mErr != nil {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_AMOUNT_OVERFLOW",
+					Line:     ln,
+					Field:    "InvoiceDetailItem",
+					Message:  fmt.Sprintf("Invoice line %d amount overflows int64: %v", ln, mErr),
+				})
+			}
 			repSub := compSub
 			if strings.TrimSpace(it.SubtotalAmount.Money.Amount) != "" {
 				repSub, _ = parseMoneyOrWarn(it.SubtotalAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.SubtotalAmount", &diags)
 			}
-			computedSub += repSub
+			var subErr error
+			computedSub, subErr = AddInt64Checked(computedSub, repSub)
+			if subErr != nil {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_AMOUNT_OVERFLOW",
+					Line:     ln,
+					Field:    "InvoiceDetailSummary.SubtotalAmount",
+					Message:  fmt.Sprintf("Invoice line subtotal sum overflows int64 at line %d: %v", ln, subErr),
+				})
+			}
 
 			var lineTaxMin int64
 			var taxDetails []TaxDetail
@@ -720,7 +807,7 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 				repNetMin, _ = parseMoneyOrWarn(it.NetAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.NetAmount", &diags)
 			}
 
-			out.Items = append(out.Items, InvoiceItem{
+			mapped := InvoiceItem{
 				InvoiceLineNumber:     ln,
 				ReferenceLineNumber:   refLN,
 				QuantityE4:            qtyE4,
@@ -743,8 +830,19 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 				HasNet:                hasNet,
 				ReportedNetMinor:      repNetMin,
 				Extrinsics:            mapExtrinsics(it.Extrinsics),
-			})
+			}
+			out.Items = append(out.Items, mapped)
+			orderItems = append(orderItems, mapped)
 		}
+		parsedOrders = append(parsedOrders, InvoiceOrder{
+			OrderID:         ordID,
+			OrderDate:       ordDate,
+			OrderPayloadRef: ordPayloadRef,
+			Items:           orderItems,
+		})
+	}
+	if len(parsedOrders) > 1 {
+		out.Orders = parsedOrders
 	}
 
 	repSumSub, _ := parseMoneyOrWarn(sum.SubtotalAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.SubtotalAmount", &diags)
@@ -786,9 +884,28 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		repDueMin, _ = parseMoneyOrWarn(sum.DueAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.DueAmount", &diags)
 	}
 
-	compGross := computedSub + sumTaxMin + shipMin + handMin
-	compNet := compGross - discMin
-	compDue := compNet - depMin
+	compGross, ovfErr := AddInt64Checked(computedSub, sumTaxMin)
+	if ovfErr == nil {
+		compGross, ovfErr = AddInt64Checked(compGross, shipMin)
+	}
+	if ovfErr == nil {
+		compGross, ovfErr = AddInt64Checked(compGross, handMin)
+	}
+	var compNet, compDue int64
+	if ovfErr == nil {
+		compNet, ovfErr = SubInt64Checked(compGross, discMin)
+	}
+	if ovfErr == nil {
+		compDue, ovfErr = SubInt64Checked(compNet, depMin)
+	}
+	if ovfErr != nil {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_AMOUNT_OVERFLOW",
+			Field:    "InvoiceDetailSummary",
+			Message:  fmt.Sprintf("Invoice summary totals overflow int64: %v", ovfErr),
+		})
+	}
 
 	out.Summary = InvoiceSummary{
 		Currency:              currency,
@@ -841,6 +958,14 @@ func mapTaxDetails(list []xmlTaxDetail, currency string, diags *[]Diagnostic, li
 			if r, err := ParseDecimalE4(td.PercentageRate); err == nil {
 				rateE4 = r
 				rateStr = FormatE4(r)
+			} else if diags != nil {
+				*diags = append(*diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_INVALID_DECIMAL",
+					Line:     line,
+					Field:    "TaxDetail.percentageRate",
+					Message:  fmt.Sprintf("Invalid TaxDetail percentageRate %q: %v", td.PercentageRate, err),
+				})
 			}
 		}
 		out = append(out, TaxDetail{

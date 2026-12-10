@@ -1,10 +1,15 @@
 package cxml
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strings"
 )
+
+// ErrAmountOverflow indicates arithmetic overflow in exact int64 monetary calculations.
+var ErrAmountOverflow = errors.New("ERR_AMOUNT_OVERFLOW")
 
 // RoundingMode controls deterministic half-way rounding for qty * unitPrice calculations.
 type RoundingMode string
@@ -24,13 +29,15 @@ func ParseRoundingMode(raw string) RoundingMode {
 	}
 }
 
-// CurrencyScale returns the ISO 4217 minor-unit decimal exponent (0, 2, or 3).
+// CurrencyScale returns the ISO 4217 minor-unit decimal exponent (0, 2, 3, or 4).
 func CurrencyScale(currency string) int {
 	switch strings.ToUpper(strings.TrimSpace(currency)) {
 	case "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF":
 		return 0
 	case "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND":
 		return 3
+	case "CLF", "UYW":
+		return 4
 	default:
 		return 2
 	}
@@ -166,11 +173,44 @@ func FormatMinor(val int64, currency string) string {
 	return FormatScaledInt(val, CurrencyScale(currency))
 }
 
+// AddInt64Checked adds two signed 64-bit integers and returns ErrAmountOverflow on overflow.
+func AddInt64Checked(a, b int64) (int64, error) {
+	if (b > 0 && a > math.MaxInt64-b) || (b < 0 && a < math.MinInt64-b) {
+		return 0, fmt.Errorf("%w: int64 addition overflow", ErrAmountOverflow)
+	}
+	return a + b, nil
+}
+
+// SubInt64Checked subtracts b from a and returns ErrAmountOverflow on overflow.
+func SubInt64Checked(a, b int64) (int64, error) {
+	if (b < 0 && a > math.MaxInt64+b) || (b > 0 && a < math.MinInt64+b) {
+		return 0, fmt.Errorf("%w: int64 subtraction overflow", ErrAmountOverflow)
+	}
+	return a - b, nil
+}
+
 // MultiplyQtyPriceMinor computes exact rounded minor units for qtyE4 (10^-4) * unitPriceE4 (10^-4)
-// scaled to 10^scale (0, 2, or 3), avoiding any floating-point arithmetic.
+// scaled to 10^scale (0..4), avoiding any floating-point arithmetic. If the result overflows int64,
+// it saturates rather than wrapping; callers should prefer MultiplyQtyPriceMinorChecked.
 func MultiplyQtyPriceMinor(qtyE4, unitPriceE4 int64, scale int, mode RoundingMode) int64 {
+	v, err := MultiplyQtyPriceMinorChecked(qtyE4, unitPriceE4, scale, mode)
+	if err != nil {
+		if (qtyE4 < 0) != (unitPriceE4 < 0) {
+			return math.MinInt64
+		}
+		return math.MaxInt64
+	}
+	return v
+}
+
+// MultiplyQtyPriceMinorChecked computes exact rounded minor units for qtyE4 (10^-4) * unitPriceE4 (10^-4)
+// scaled to 10^scale (0..6), returning ErrAmountOverflow if the signed result does not fit in int64.
+func MultiplyQtyPriceMinorChecked(qtyE4, unitPriceE4 int64, scale int, mode RoundingMode) (int64, error) {
+	if scale < 0 || scale > 6 {
+		return 0, fmt.Errorf("unsupported currency scale %d", scale)
+	}
 	if qtyE4 == 0 || unitPriceE4 == 0 {
-		return 0
+		return 0, nil
 	}
 	neg := (qtyE4 < 0) != (unitPriceE4 < 0)
 	aq := absUint64(qtyE4)
@@ -184,18 +224,19 @@ func MultiplyQtyPriceMinor(qtyE4, unitPriceE4 int64, scale int, mode RoundingMod
 	const divisor = int64(100_000_000)
 
 	// Fast path when aq and ap fit safely in int64 after * powScale.
-	if aq <= 1_000_000_000 && ap <= 1_000_000_000 && scale <= 3 {
+	if aq <= 1_000_000_000 && ap <= 1_000_000_000 && scale <= 4 {
 		prod := int64(aq) * int64(ap)
-		// prod <= 10^18, powScale <= 1000 -> check prod <= MaxInt64 / powScale
-		if prod <= (1<<63-1)/powScale {
+		if prod <= math.MaxInt64/powScale {
 			num := prod * powScale
 			q := num / divisor
 			rem := num % divisor
-			q = roundRemainder(q, rem, divisor, mode)
-			if neg {
-				return -q
+			q, err := roundRemainderChecked(q, rem, divisor, mode)
+			if err == nil {
+				if neg {
+					return -q, nil
+				}
+				return q, nil
 			}
-			return q
 		}
 	}
 
@@ -204,28 +245,52 @@ func MultiplyQtyPriceMinor(qtyE4, unitPriceE4 int64, scale int, mode RoundingMod
 	bNum.Mul(bNum, big.NewInt(powScale))
 	bDiv := big.NewInt(divisor)
 	bQ, bRem := new(big.Int).QuoRem(bNum, bDiv, new(big.Int))
-	q := bQ.Int64()
 	rem := bRem.Int64()
-	q = roundRemainder(q, rem, divisor, mode)
-	if neg {
-		return -q
-	}
-	return q
-}
-
-func roundRemainder(q, rem, divisor int64, mode RoundingMode) int64 {
 	twice := rem * 2
+	roundUp := false
 	switch mode {
 	case RoundingHalfEven:
-		if twice > divisor || (twice == divisor && q%2 != 0) {
-			return q + 1
+		isOdd := new(big.Int).And(bQ, big.NewInt(1)).Int64() != 0
+		if twice > divisor || (twice == divisor && isOdd) {
+			roundUp = true
 		}
 	default:
 		if twice >= divisor {
-			return q + 1
+			roundUp = true
 		}
 	}
-	return q
+	if roundUp {
+		bQ.Add(bQ, big.NewInt(1))
+	}
+	if neg {
+		bQ.Neg(bQ)
+	}
+	if !bQ.IsInt64() {
+		return 0, fmt.Errorf("%w: product exceeds int64 minor units", ErrAmountOverflow)
+	}
+	return bQ.Int64(), nil
+}
+
+func roundRemainderChecked(q, rem, divisor int64, mode RoundingMode) (int64, error) {
+	twice := rem * 2
+	roundUp := false
+	switch mode {
+	case RoundingHalfEven:
+		if twice > divisor || (twice == divisor && q%2 != 0) {
+			roundUp = true
+		}
+	default:
+		if twice >= divisor {
+			roundUp = true
+		}
+	}
+	if roundUp {
+		if q == math.MaxInt64 {
+			return 0, fmt.Errorf("%w: rounding overflow", ErrAmountOverflow)
+		}
+		return q + 1, nil
+	}
+	return q, nil
 }
 
 func absUint64(v int64) uint64 {

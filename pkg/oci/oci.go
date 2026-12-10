@@ -141,6 +141,8 @@ func MarshalCartForm(hookURL string, items []CartItem, version string) (string, 
 		if len(runes) > descLimit {
 			if longText == "" {
 				longText = desc
+			} else if !strings.Contains(longText, desc) {
+				longText = desc + "\n" + longText
 			}
 			desc = string(runes[:descLimit])
 			if isOCI4 {
@@ -150,6 +152,14 @@ func MarshalCartForm(hookURL string, items []CartItem, version string) (string, 
 					Line:     n,
 					Field:    fmt.Sprintf("NEW_ITEM-DESCRIPTION[%d]", n),
 					Message:  fmt.Sprintf("Item %d description exceeds 40 characters for SAP OCI 4.0; truncated and preserved in NEW_ITEM-LONGTEXT_%d:132[].", n, n),
+				})
+			} else {
+				diags = append(diags, cxml.Diagnostic{
+					Severity: "warning",
+					Code:     "WARN_OCI_DESC_TRUNCATED_255",
+					Line:     n,
+					Field:    fmt.Sprintf("NEW_ITEM-DESCRIPTION[%d]", n),
+					Message:  fmt.Sprintf("Item %d description exceeds 255 characters for SAP OCI 5.0; truncated and preserved in NEW_ITEM-LONGTEXT_%d:132[].", n, n),
 				})
 			}
 		}
@@ -215,18 +225,27 @@ func ParseCartForm(values url.Values) ([]CartItem, error) {
 		if len(vals) == 0 {
 			continue
 		}
-		val := strings.TrimSpace(vals[0])
-		if m := ociLongTextRe.FindStringSubmatch(k); m != nil {
+		upperKey := strings.ToUpper(strings.TrimSpace(k))
+		if m := ociLongTextRe.FindStringSubmatch(upperKey); m != nil {
 			idx, _ := strconv.Atoi(m[1])
 			if idx > 0 {
 				if byIdx[idx] == nil {
 					byIdx[idx] = make(map[string]string)
 				}
-				byIdx[idx]["LONGTEXT"] = val
+				var parts []string
+				for _, v := range vals {
+					if t := strings.TrimSpace(v); t != "" {
+						parts = append(parts, t)
+					}
+				}
+				if len(parts) > 0 {
+					byIdx[idx]["LONGTEXT"] = strings.Join(parts, "\n")
+				}
 			}
 			continue
 		}
-		if m := ociFieldRe.FindStringSubmatch(k); m != nil {
+		val := strings.TrimSpace(vals[0])
+		if m := ociFieldRe.FindStringSubmatch(upperKey); m != nil {
 			idx, _ := strconv.Atoi(m[2])
 			if idx > 0 {
 				if byIdx[idx] == nil {

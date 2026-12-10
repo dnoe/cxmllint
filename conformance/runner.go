@@ -75,6 +75,9 @@ func readFixtureInput(base string) ([]byte, error) {
 func runSingleGolden(raw []byte, exp GoldenExpectation) CaseResult {
 	switch exp.Kind {
 	case "security_error":
+		if strings.TrimSpace(exp.ExpectedError) == "" {
+			return CaseResult{Name: exp.Name, Status: "fail", Message: "security_error fixture requires non-empty expected_error"}
+		}
 		_, err := cxml.Parse(raw, cxml.ParseOptions{})
 		if err == nil {
 			return CaseResult{Name: exp.Name, Status: "fail", Message: fmt.Sprintf("expected error %q, got nil", exp.ExpectedError)}
@@ -126,9 +129,45 @@ func runSingleGolden(raw []byte, exp GoldenExpectation) CaseResult {
 			if len(rtItems) != len(items) {
 				return CaseResult{Name: exp.Name, Status: "fail", Message: fmt.Sprintf("OCI round-trip item count %d != %d", len(rtItems), len(items))}
 			}
+			descLimit := 255
+			if strings.HasPrefix(strings.TrimSpace(ver), "4") {
+				descLimit = 40
+			}
 			for i := range items {
-				if rtItems[i].QuantityE4 != items[i].QuantityE4 || rtItems[i].UnitPriceE4 != items[i].UnitPriceE4 || rtItems[i].VendorMat != items[i].VendorMat {
-					return CaseResult{Name: exp.Name, Status: "fail", Message: fmt.Sprintf("OCI round-trip line %d mismatch", i+1)}
+				want := items[i]
+				got := rtItems[i]
+				descRunes := []rune(strings.TrimSpace(want.Description))
+				wantDesc := strings.TrimSpace(want.Description)
+				wantLong := strings.TrimSpace(want.LongText)
+				if len(descRunes) > descLimit {
+					if wantLong == "" {
+						wantLong = wantDesc
+					} else if !strings.Contains(wantLong, wantDesc) {
+						wantLong = wantDesc + "\n" + wantLong
+					}
+					wantDesc = string(descRunes[:descLimit])
+				}
+				wantCur := strings.ToUpper(strings.TrimSpace(want.Currency))
+				if wantCur == "" {
+					wantCur = "USD"
+				}
+				wantUnit := strings.TrimSpace(want.Unit)
+				if wantUnit == "" {
+					wantUnit = "EA"
+				}
+				if got.LineNumber != want.LineNumber ||
+					got.Description != wantDesc ||
+					got.LongText != wantLong ||
+					got.QuantityE4 != want.QuantityE4 ||
+					got.UnitPriceE4 != want.UnitPriceE4 ||
+					got.PriceUnit != want.PriceUnit ||
+					got.Currency != wantCur ||
+					got.Unit != wantUnit ||
+					got.VendorMat != want.VendorMat ||
+					got.MatGroup != want.MatGroup ||
+					got.ExtProductID != want.ExtProductID ||
+					got.LeadTimeDays != want.LeadTimeDays {
+					return CaseResult{Name: exp.Name, Status: "fail", Message: fmt.Sprintf("OCI round-trip line %d mismatch: got=%+v wantDesc=%q wantLong=%q", i+1, got, wantDesc, wantLong)}
 				}
 			}
 		}
@@ -197,8 +236,8 @@ func compareDocToGolden(doc *cxml.Document, exp GoldenExpectation) error {
 		if exp.Currency != "" && o.Currency != exp.Currency {
 			return fmt.Errorf("currency: got %q want %q", o.Currency, exp.Currency)
 		}
-		if exp.MinorUnitScale > 0 && o.MinorUnitScale != exp.MinorUnitScale {
-			return fmt.Errorf("minor_unit_scale: got %d want %d", o.MinorUnitScale, exp.MinorUnitScale)
+		if exp.MinorUnitScale != nil && o.MinorUnitScale != *exp.MinorUnitScale {
+			return fmt.Errorf("minor_unit_scale: got %d want %d", o.MinorUnitScale, *exp.MinorUnitScale)
 		}
 		if exp.Reconciled != nil && o.Reconciled != *exp.Reconciled {
 			return fmt.Errorf("reconciled: got %v want %v", o.Reconciled, *exp.Reconciled)
@@ -236,8 +275,8 @@ func compareDocToGolden(doc *cxml.Document, exp GoldenExpectation) error {
 		if exp.Currency != "" && inv.Currency != exp.Currency {
 			return fmt.Errorf("currency: got %q want %q", inv.Currency, exp.Currency)
 		}
-		if exp.MinorUnitScale != inv.Summary.MinorUnitScale && exp.Currency != "" {
-			return fmt.Errorf("minor_unit_scale: got %d want %d", inv.Summary.MinorUnitScale, exp.MinorUnitScale)
+		if exp.MinorUnitScale != nil && inv.Summary.MinorUnitScale != *exp.MinorUnitScale {
+			return fmt.Errorf("minor_unit_scale: got %d want %d", inv.Summary.MinorUnitScale, *exp.MinorUnitScale)
 		}
 		if exp.Reconciled != nil && inv.Summary.Reconciled != *exp.Reconciled {
 			return fmt.Errorf("reconciled: got %v want %v", inv.Summary.Reconciled, *exp.Reconciled)
@@ -373,7 +412,7 @@ func parseOCIKeyValues(raw []byte) (url.Values, error) {
 		if !ok {
 			continue
 		}
-		vals.Set(strings.TrimSpace(k), strings.TrimSpace(v))
+		vals.Add(strings.TrimSpace(k), strings.TrimSpace(v))
 	}
 	return vals, nil
 }

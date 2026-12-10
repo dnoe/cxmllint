@@ -11,13 +11,13 @@ Public MIT Go module and CLI (`github.com/dnoe/cxmllint`) powering [`cxmlhook.de
 - **SAP OCI 4.0 & 5.0 Support (`pkg/oci`):** Parses `HOOK_URL` setup requests, enforces 40-char OCI 4.0 description truncation with `NEW_ITEM-LONGTEXT_n:132[]` overflow, and round-trips `NEW_ITEM-*[n]` forms.
 - **Secret- & PII-Safe Math-Preserving Redactor (`pkg/redact`):** Masks `SharedSecret`, `Identity`, `BuyerCookie`, `Contact`, `PostalAddress`, and `Comments` while preserving exact mathematical audit parity.
 - **Virtual Buyer Simulator (`cxmllint sim`):** Fires `ProfileRequest`, `PunchOutSetupRequest`, and `OrderRequest` against any target cXML receiver and verifies synchronous `200` receipts.
-- **Golden Conformance Suite & Native Go Fuzzers:** 22 golden sample fixtures (`conformance/testdata`) plus `FuzzInspectProlog`, `FuzzParseAndRoundTrip`, `FuzzUnpackMultipartRelated`, `FuzzParseDecimalAndMoney`, and `FuzzParseAndMarshalOCI`.
+- **Golden Conformance Suite & Native Go Fuzzers:** 24 golden sample fixtures (`conformance/testdata`) plus `FuzzInspectProlog`, `FuzzParseAndRoundTrip`, `FuzzUnpackMultipartRelated`, `FuzzParseDecimalAndMoney`, and `FuzzParseAndMarshalOCI`.
 
 ## Verification
 
 ```sh
-PATH="/Users/dpn/.local/go/bin:$PATH" gofmt -l .
-PATH="/Users/dpn/.local/go/bin:$PATH" go vet ./...
-PATH="/Users/dpn/.local/go/bin:$PATH" go test -race -count=1 -v ./...
-PATH="/Users/dpn/.local/go/bin:$PATH" go run ./cmd/cxmlconform
+gofmt -l .
+go vet ./...
+go test -race -count=1 -v ./...
+go run ./cmd/cxmlconform
 ```

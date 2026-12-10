@@ -20,7 +20,7 @@ const (
 type Credential struct {
 	Domain       string `json:"domain"`
 	Identity     string `json:"identity"`
-	SharedSecret string `json:"shared_secret,omitempty"`
+	SharedSecret string `json:"-"`
 }
 
 // Header captures <cXML><Header> metadata.
@@ -108,6 +108,7 @@ type PunchOutOrder struct {
 	OperationAllowed string              `json:"operation_allowed,omitempty"`
 	Currency         string              `json:"currency"`
 	MinorUnitScale   int                 `json:"minor_unit_scale"`
+	HasReportedTotal bool                `json:"-"`
 	ReportedTotalMin int64               `json:"reported_total_minor"`
 	ReportedTotal    string              `json:"reported_total"`
 	ComputedTotalMin int64               `json:"computed_total_minor"`
@@ -147,6 +148,7 @@ type Order struct {
 	OrderType        string            `json:"order_type,omitempty"`
 	Currency         string            `json:"currency"`
 	MinorUnitScale   int               `json:"minor_unit_scale"`
+	HasReportedTotal bool              `json:"-"`
 	ReportedTotalMin int64             `json:"reported_total_minor"`
 	ReportedTotal    string            `json:"reported_total"`
 	ComputedSubMin   int64             `json:"computed_subtotal_minor"`
@@ -276,6 +278,14 @@ type InvoiceSummary struct {
 	Reconciled            bool        `json:"reconciled"`
 }
 
+// InvoiceOrder groups line items by their parent <InvoiceDetailOrder> purchase order reference.
+type InvoiceOrder struct {
+	OrderID         string        `json:"order_id,omitempty"`
+	OrderDate       string        `json:"order_date,omitempty"`
+	OrderPayloadRef string        `json:"order_payload_id,omitempty"`
+	Items           []InvoiceItem `json:"items"`
+}
+
 // Invoice describes <InvoiceDetailRequest>.
 type Invoice struct {
 	InvoiceID        string            `json:"invoice_id"`
@@ -293,6 +303,7 @@ type Invoice struct {
 	Comments         string            `json:"comments,omitempty"`
 	Extrinsics       map[string]string `json:"extrinsics,omitempty"`
 	Items            []InvoiceItem     `json:"items"`
+	Orders           []InvoiceOrder    `json:"orders,omitempty"`
 	Summary          InvoiceSummary    `json:"summary"`
 }
 
