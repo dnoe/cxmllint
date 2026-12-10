@@ -51,6 +51,7 @@ cxmllint mcp
 
 ## Protocol Reference Guides (`cxmlhook.dev/docs`)
 
+- [cXMLHook vs. Boomi, Orderful & PunchOut2Go](https://cxmlhook.dev/docs/cxmlhook-vs-boomi-orderful-punchout2go)
 - [cXML 1.2 Specification & XXE/DTD Security Firewall](https://cxmlhook.dev/docs/cxml-1-2-specification-and-dtd-security)
 - [Coupa cXML `InvoiceDetailRequest` & HTTP 406 Rejection Codes](https://cxmlhook.dev/docs/coupa-cxml-invoicing-406-errors)
 - [SAP Business Network (Ariba) `OrderRequest` & PO-Flip Guide](https://cxmlhook.dev/docs/sap-ariba-network-orderrequest-and-po-flip)
@@ -58,6 +59,14 @@ cxmllint mcp
 - [SAP OCI 4.0 & 5.0 PunchOut `HOOK_URL` Integration Guide](https://cxmlhook.dev/docs/sap-oci-4-5-punchout-hook-url-guide)
 - [Why Floating-Point Math Breaks cXML 3-Way Match Invoices](https://cxmlhook.dev/docs/floating-point-rounding-in-cxml-invoices)
 - [Complete cXML & SAP OCI Docs Index](https://cxmlhook.dev/docs) · [LLMs.txt](https://cxmlhook.dev/llms.txt)
+
+## Free Local CLI (`cxmllint`) vs. Hosted API (`cxmlhook.dev`)
+
+| Capability | `cxmllint` (MIT CLI / MCP, `$0`) | `cxmlhook.dev` Hosted Gateway |
+| --- | --- | --- |
+| Best for | Offline CI cXML/OCI validation, dictionary lookup, secret redaction, `cxmllint sim` buyer tests & `cxmllint mcp` | Production Ariba/Coupa/Jaggaer/Oracle/SAP OCI webhooks, Stripe PO-Flips & SMTP intake |
+| Stateful Flows & Bridges | Local simulation & syntax checks only | Sealed AES-256-GCM PunchOut return tokens, Stripe `invoice.finalized` 3-way PO-Flip bridge, zero-disk `@in.cxmlhook.dev` SMTP webhooks |
+| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (50 units/mo, 1 partner, 1 SMTP route); `$49/mo` (`$490/yr`) Metered Pro (1,000 incl); `$199/mo` (`$1,990/yr`) Platform/OEM (15,000 incl); `$0/yr` SaaS/OEM embedding |
 
 ## Verification
 
