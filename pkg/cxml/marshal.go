@@ -225,11 +225,9 @@ func writeHeader(buf *bytes.Buffer, h Header) {
 		}
 		buf.WriteString("      </Credential>\n")
 	}
-	ua := h.UserAgent
-	if ua == "" {
-		ua = "cxmllint"
+	if h.UserAgent != "" {
+		buf.WriteString(fmt.Sprintf("      <UserAgent>%s</UserAgent>\n", xmlEscapeText(h.UserAgent)))
 	}
-	buf.WriteString(fmt.Sprintf("      <UserAgent>%s</UserAgent>\n", xmlEscapeText(ua)))
 	buf.WriteString("    </Sender>\n")
 	buf.WriteString("  </Header>\n")
 }
