@@ -1,0 +1,1381 @@
+package cxml
+
+import (
+	"bytes"
+	"encoding/xml"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// ParseOptions configures cXML parsing and mathematical verification.
+type ParseOptions struct {
+	Rounding RoundingMode
+}
+
+// ParseEnvelope unpacks direct XML or RFC 2387 multipart/related, enforces the DTD firewall,
+// parses the cXML 1.2 payload, and runs exact int64 auditing.
+func ParseEnvelope(contentType string, body []byte, opts ParseOptions) (*Document, error) {
+	env, err := UnpackEnvelope(contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := Parse(env.XMLBytes, opts)
+	if err != nil {
+		return nil, err
+	}
+	doc.Attachments = env.Attachments
+	return doc, nil
+}
+
+// Parse validates prolog security, parses raw cXML 1.2 XML bytes, and runs Audit.
+func Parse(raw []byte, opts ParseOptions) (*Document, error) {
+	prolog, err := InspectProlog(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	var root xmlCXML
+	dec := xml.NewDecoder(bytes.NewReader(prolog.Cleaned))
+	dec.Strict = true
+	dec.Entity = map[string]string{}
+	if err := dec.Decode(&root); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrMalformedXML, err)
+	}
+
+	if opts.Rounding == "" {
+		opts.Rounding = RoundingHalfUp
+	}
+
+	doc := &Document{
+		PayloadID:  strings.TrimSpace(root.PayloadID),
+		Timestamp:  strings.TrimSpace(root.Timestamp),
+		Lang:       strings.TrimSpace(root.Lang),
+		DTDVersion: prolog.DTDVersion,
+		Header:     mapHeader(root.Header),
+	}
+
+	if root.Request != nil {
+		doc.DeploymentMode = strings.TrimSpace(root.Request.DeploymentMode)
+		if err := populateRequest(doc, root.Request, opts); err != nil {
+			return nil, err
+		}
+	} else if root.Message != nil {
+		doc.DeploymentMode = strings.TrimSpace(root.Message.DeploymentMode)
+		if err := populateMessage(doc, root.Message, opts); err != nil {
+			return nil, err
+		}
+	} else if root.Response != nil {
+		populateResponse(doc, root.Response)
+	} else {
+		return nil, fmt.Errorf("%w: <cXML> must contain <Request>, <Message>, or <Response>", ErrMalformedXML)
+	}
+
+	doc.Diagnostics = Audit(doc, AuditOptions{Rounding: opts.Rounding})
+	return doc, nil
+}
+
+func populateRequest(doc *Document, req *xmlRequest, opts ParseOptions) error {
+	count := 0
+	if req.PunchOutSetupRequest != nil {
+		count++
+	}
+	if req.OrderRequest != nil {
+		count++
+	}
+	if req.ConfirmationRequest != nil {
+		count++
+	}
+	if req.ShipNoticeRequest != nil {
+		count++
+	}
+	if req.InvoiceDetailRequest != nil {
+		count++
+	}
+	if req.StatusUpdateRequest != nil {
+		count++
+	}
+	if req.ProfileRequest != nil {
+		count++
+	}
+	if count != 1 {
+		return fmt.Errorf("%w: <Request> must contain exactly one request payload (found %d)", ErrMalformedXML, count)
+	}
+
+	switch {
+	case req.PunchOutSetupRequest != nil:
+		doc.DocType = DocPunchOutSetupRequest
+		doc.PunchOutSetup = mapPunchOutSetup(req.PunchOutSetupRequest)
+	case req.OrderRequest != nil:
+		doc.DocType = DocOrderRequest
+		ord, diags, err := mapOrderRequest(req.OrderRequest, opts)
+		if err != nil {
+			return err
+		}
+		doc.Order = ord
+		doc.Diagnostics = append(doc.Diagnostics, diags...)
+	case req.ConfirmationRequest != nil:
+		doc.DocType = DocConfirmationRequest
+		conf, diags, err := mapConfirmationRequest(req.ConfirmationRequest)
+		if err != nil {
+			return err
+		}
+		doc.Confirmation = conf
+		doc.Diagnostics = append(doc.Diagnostics, diags...)
+	case req.ShipNoticeRequest != nil:
+		doc.DocType = DocShipNoticeRequest
+		sn, diags, err := mapShipNoticeRequest(req.ShipNoticeRequest)
+		if err != nil {
+			return err
+		}
+		doc.ShipNotice = sn
+		doc.Diagnostics = append(doc.Diagnostics, diags...)
+	case req.InvoiceDetailRequest != nil:
+		doc.DocType = DocInvoiceDetailRequest
+		inv, diags, err := mapInvoiceDetailRequest(req.InvoiceDetailRequest, opts)
+		if err != nil {
+			return err
+		}
+		doc.Invoice = inv
+		doc.Diagnostics = append(doc.Diagnostics, diags...)
+	case req.StatusUpdateRequest != nil:
+		doc.DocType = DocStatusUpdateRequest
+		su := req.StatusUpdateRequest
+		code := 0
+		if su.Status != nil {
+			code, _ = strconv.Atoi(strings.TrimSpace(su.Status.Code))
+		}
+		doc.StatusUpdate = &StatusUpdate{
+			DocumentPayloadID: strings.TrimSpace(su.DocumentReference.PayloadID),
+			Code:              code,
+			Text:              safeStatusText(su.Status),
+			Message:           safeStatusBody(su.Status),
+		}
+	case req.ProfileRequest != nil:
+		doc.DocType = DocProfileRequest
+	}
+	return nil
+}
+
+func populateMessage(doc *Document, msg *xmlMessage, opts ParseOptions) error {
+	if msg.PunchOutOrderMessage == nil {
+		return fmt.Errorf("%w: <Message> must contain <PunchOutOrderMessage>", ErrMalformedXML)
+	}
+	doc.DocType = DocPunchOutOrderMessage
+	po, diags, err := mapPunchOutOrderMessage(msg.PunchOutOrderMessage, opts)
+	if err != nil {
+		return err
+	}
+	doc.PunchOutOrder = po
+	doc.Diagnostics = append(doc.Diagnostics, diags...)
+	return nil
+}
+
+func populateResponse(doc *Document, resp *xmlResponse) {
+	code, _ := strconv.Atoi(strings.TrimSpace(resp.Status.Code))
+	r := &Response{
+		StatusCode: code,
+		StatusText: strings.TrimSpace(resp.Status.Text),
+		StatusBody: strings.TrimSpace(resp.Status.Body),
+	}
+	if resp.PunchOutSetupResponse != nil {
+		doc.DocType = DocPunchOutSetupResponse
+		r.StartURL = strings.TrimSpace(resp.PunchOutSetupResponse.StartPage.URL)
+	} else {
+		doc.DocType = DocResponse
+	}
+	if resp.ProfileResponse != nil {
+		r.EffectiveAt = strings.TrimSpace(resp.ProfileResponse.EffectiveDate)
+	}
+	doc.Response = r
+}
+
+func mapHeader(h *xmlHeader) Header {
+	if h == nil {
+		return Header{}
+	}
+	out := Header{
+		UserAgent: strings.TrimSpace(h.Sender.UserAgent),
+	}
+	for _, c := range h.From.Credentials {
+		out.FromCredentials = append(out.FromCredentials, Credential{
+			Domain:   strings.TrimSpace(c.Domain),
+			Identity: strings.TrimSpace(c.Identity),
+		})
+	}
+	for _, c := range h.To.Credentials {
+		out.ToCredentials = append(out.ToCredentials, Credential{
+			Domain:   strings.TrimSpace(c.Domain),
+			Identity: strings.TrimSpace(c.Identity),
+		})
+	}
+	for _, c := range h.Sender.Credentials {
+		out.SenderCredentials = append(out.SenderCredentials, Credential{
+			Domain:       strings.TrimSpace(c.Domain),
+			Identity:     strings.TrimSpace(c.Identity),
+			SharedSecret: strings.TrimSpace(c.SharedSecret),
+		})
+	}
+	return out
+}
+
+func mapPunchOutSetup(p *xmlPunchOutSetupRequest) *PunchOutSetup {
+	out := &PunchOutSetup{
+		Operation:          strings.TrimSpace(p.Operation),
+		BuyerCookie:        strings.TrimSpace(p.BuyerCookie),
+		BrowserFormPostURL: strings.TrimSpace(p.BrowserFormPost.URL),
+		SupplierSetupURL:   strings.TrimSpace(p.SupplierSetup.URL),
+		Extrinsics:         mapExtrinsics(p.Extrinsics),
+	}
+	for _, c := range p.Contacts {
+		out.Contacts = append(out.Contacts, mapContact(c))
+	}
+	if p.ShipTo != nil && p.ShipTo.Address != nil {
+		addr := mapAddress(p.ShipTo.Address)
+		out.ShipTo = &addr
+	}
+	if p.SelectedItem != nil {
+		out.SelectedPartID = strings.TrimSpace(p.SelectedItem.ItemID.SupplierPartID)
+		out.SelectedPartAuxID = strings.TrimSpace(p.SelectedItem.ItemID.SupplierPartAuxID)
+	}
+	return out
+}
+
+func mapPunchOutOrderMessage(p *xmlPunchOutOrderMessage, opts ParseOptions) (*PunchOutOrder, []Diagnostic, error) {
+	if len(p.Items) > MaxLineItems {
+		return nil, nil, fmt.Errorf("%w: item count exceeds limit %d", ErrTooLarge, MaxLineItems)
+	}
+	var diags []Diagnostic
+	currency := strings.ToUpper(strings.TrimSpace(p.Header.Total.Money.Currency))
+	if currency == "" {
+		for _, it := range p.Items {
+			if c := strings.ToUpper(strings.TrimSpace(it.ItemDetail.UnitPrice.Money.Currency)); c != "" {
+				currency = c
+				break
+			}
+		}
+	}
+	if currency == "" {
+		currency = "USD"
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_MISSING_CURRENCY",
+			Field:    "PunchOutOrderMessageHeader.Total.Money.currency",
+			Message:  "Missing ISO 4217 currency attribute on PunchOutOrderMessage total.",
+		})
+	}
+	scale := CurrencyScale(currency)
+	repTotal, err := parseMoneyOrWarn(p.Header.Total.Money.Amount, currency, 0, "PunchOutOrderMessageHeader.Total", &diags)
+	if err != nil {
+		repTotal = 0
+	}
+
+	out := &PunchOutOrder{
+		BuyerCookie:      strings.TrimSpace(p.BuyerCookie),
+		OperationAllowed: strings.TrimSpace(p.Header.OperationAllowed),
+		Currency:         currency,
+		MinorUnitScale:   scale,
+		ReportedTotalMin: repTotal,
+		ReportedTotal:    FormatMinor(repTotal, currency),
+	}
+
+	var sumMin int64
+	for idx, it := range p.Items {
+		lineNo := idx + 1
+		qtyE4, err := ParseDecimalE4(it.Quantity)
+		if err != nil {
+			diags = append(diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_INVALID_DECIMAL",
+				Line:     lineNo,
+				Field:    "ItemIn.quantity",
+				Message:  fmt.Sprintf("Invalid ItemIn quantity %q: %v", it.Quantity, err),
+			})
+		}
+		priceE4, err := ParseDecimalE4(it.ItemDetail.UnitPrice.Money.Amount)
+		if err != nil {
+			diags = append(diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_INVALID_DECIMAL",
+				Line:     lineNo,
+				Field:    "ItemDetail.UnitPrice.Money",
+				Message:  fmt.Sprintf("Invalid UnitPrice %q: %v", it.ItemDetail.UnitPrice.Money.Amount, err),
+			})
+		}
+		itemCur := strings.ToUpper(strings.TrimSpace(it.ItemDetail.UnitPrice.Money.Currency))
+		if itemCur == "" {
+			itemCur = currency
+		}
+		lineMin := MultiplyQtyPriceMinor(qtyE4, priceE4, scale, opts.Rounding)
+		sumMin += lineMin
+
+		unspsc, classDom := firstClassification(it.ItemDetail.Classifications)
+		leadTime, _ := strconv.Atoi(strings.TrimSpace(it.ItemDetail.LeadTime))
+
+		extrinsics := mergeExtrinsics(mapExtrinsics(it.Extrinsics), mapExtrinsics(it.ItemDetail.Extrinsics))
+		out.Items = append(out.Items, PunchOutOrderItem{
+			LineNumber:         lineNo,
+			QuantityE4:         qtyE4,
+			Quantity:           FormatE4(qtyE4),
+			UnitPriceE4:        priceE4,
+			UnitPrice:          FormatE4(priceE4),
+			ComputedLineMinor:  lineMin,
+			ComputedLine:       FormatMinor(lineMin, itemCur),
+			Currency:           itemCur,
+			SupplierPartID:     strings.TrimSpace(it.ItemID.SupplierPartID),
+			SupplierPartAuxID:  strings.TrimSpace(it.ItemID.SupplierPartAuxID),
+			Description:        strings.TrimSpace(it.ItemDetail.Description.Text),
+			UnitOfMeasure:      strings.TrimSpace(it.ItemDetail.UnitOfMeasure),
+			UNSPSC:             unspsc,
+			ClassificationDom:  classDom,
+			ManufacturerPartID: strings.TrimSpace(it.ItemDetail.ManufacturerPartID),
+			ManufacturerName:   strings.TrimSpace(it.ItemDetail.ManufacturerName),
+			LeadTimeDays:       leadTime,
+			Extrinsics:         extrinsics,
+		})
+	}
+	out.ComputedTotalMin = sumMin
+	out.ComputedTotal = FormatMinor(sumMin, currency)
+	out.Reconciled = out.ReportedTotalMin == out.ComputedTotalMin
+	return out, diags, nil
+}
+
+func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnostic, error) {
+	if len(o.Items) > MaxLineItems {
+		return nil, nil, fmt.Errorf("%w: item count exceeds limit %d", ErrTooLarge, MaxLineItems)
+	}
+	var diags []Diagnostic
+	hdr := o.Header
+	currency := strings.ToUpper(strings.TrimSpace(hdr.Total.Money.Currency))
+	if currency == "" {
+		currency = "USD"
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_MISSING_CURRENCY",
+			Field:    "OrderRequestHeader.Total.Money.currency",
+			Message:  "Missing ISO 4217 currency attribute on OrderRequestHeader Total.",
+		})
+	}
+	scale := CurrencyScale(currency)
+	repTotal, _ := parseMoneyOrWarn(hdr.Total.Money.Amount, currency, 0, "OrderRequestHeader.Total", &diags)
+	var shippingMin, taxMin int64
+	if hdr.Shipping != nil {
+		shippingMin, _ = parseMoneyOrWarn(hdr.Shipping.Money.Amount, currency, 0, "OrderRequestHeader.Shipping", &diags)
+	}
+	if hdr.Tax != nil {
+		taxMin, _ = parseMoneyOrWarn(hdr.Tax.Money.Amount, currency, 0, "OrderRequestHeader.Tax", &diags)
+	}
+	payDays := 0
+	if hdr.PaymentTerm != nil {
+		payDays, _ = strconv.Atoi(strings.TrimSpace(hdr.PaymentTerm.PayInNumberOfDays))
+	}
+
+	out := &Order{
+		OrderID:          strings.TrimSpace(hdr.OrderID),
+		OrderDate:        strings.TrimSpace(hdr.OrderDate),
+		Type:             strings.TrimSpace(hdr.Type),
+		OrderType:        strings.TrimSpace(hdr.OrderType),
+		Currency:         currency,
+		MinorUnitScale:   scale,
+		ReportedTotalMin: repTotal,
+		ReportedTotal:    FormatMinor(repTotal, currency),
+		ShippingMinor:    shippingMin,
+		Shipping:         FormatMinor(shippingMin, currency),
+		TaxMinor:         taxMin,
+		Tax:              FormatMinor(taxMin, currency),
+		PaymentTermDays:  payDays,
+		Comments:         strings.TrimSpace(hdr.Comments.Text),
+		Extrinsics:       mapExtrinsics(hdr.Extrinsics),
+	}
+	if hdr.BillTo != nil && hdr.BillTo.Address != nil {
+		addr := mapAddress(hdr.BillTo.Address)
+		out.BillTo = &addr
+	}
+	if hdr.ShipTo != nil && hdr.ShipTo.Address != nil {
+		addr := mapAddress(hdr.ShipTo.Address)
+		out.ShipTo = &addr
+	}
+	for _, c := range hdr.Contacts {
+		out.Contacts = append(out.Contacts, mapContact(c))
+	}
+
+	var subMin int64
+	for idx, it := range o.Items {
+		lineNo := idx + 1
+		if parsedLN, err := strconv.Atoi(strings.TrimSpace(it.LineNumber)); err == nil && parsedLN > 0 {
+			lineNo = parsedLN
+		}
+		qtyE4, err := ParseDecimalE4(it.Quantity)
+		if err != nil {
+			diags = append(diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_INVALID_DECIMAL",
+				Line:     lineNo,
+				Field:    "ItemOut.quantity",
+				Message:  fmt.Sprintf("Invalid ItemOut quantity %q: %v", it.Quantity, err),
+			})
+		}
+		priceE4, err := ParseDecimalE4(it.ItemDetail.UnitPrice.Money.Amount)
+		if err != nil {
+			diags = append(diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_INVALID_DECIMAL",
+				Line:     lineNo,
+				Field:    "ItemOut.ItemDetail.UnitPrice.Money",
+				Message:  fmt.Sprintf("Invalid UnitPrice %q: %v", it.ItemDetail.UnitPrice.Money.Amount, err),
+			})
+		}
+		itemCur := strings.ToUpper(strings.TrimSpace(it.ItemDetail.UnitPrice.Money.Currency))
+		if itemCur == "" {
+			itemCur = currency
+		}
+		lineMin := MultiplyQtyPriceMinor(qtyE4, priceE4, scale, opts.Rounding)
+		subMin += lineMin
+
+		unspsc, classDom := firstClassification(it.ItemDetail.Classifications)
+		extrinsics := mergeExtrinsics(mapExtrinsics(it.Extrinsics), mapExtrinsics(it.ItemDetail.Extrinsics))
+
+		out.Items = append(out.Items, OrderItem{
+			LineNumber:            lineNo,
+			QuantityE4:            qtyE4,
+			Quantity:              FormatE4(qtyE4),
+			UnitPriceE4:           priceE4,
+			UnitPrice:             FormatE4(priceE4),
+			ComputedLineMinor:     lineMin,
+			ComputedLine:          FormatMinor(lineMin, itemCur),
+			Currency:              itemCur,
+			RequestedDeliveryDate: strings.TrimSpace(it.RequestedDeliveryDate),
+			SupplierPartID:        strings.TrimSpace(it.ItemID.SupplierPartID),
+			SupplierPartAuxID:     strings.TrimSpace(it.ItemID.SupplierPartAuxID),
+			Description:           strings.TrimSpace(it.ItemDetail.Description.Text),
+			UnitOfMeasure:         strings.TrimSpace(it.ItemDetail.UnitOfMeasure),
+			UNSPSC:                unspsc,
+			ClassificationDom:     classDom,
+			ManufacturerPartID:    strings.TrimSpace(it.ItemDetail.ManufacturerPartID),
+			ManufacturerName:      strings.TrimSpace(it.ItemDetail.ManufacturerName),
+			Comments:              strings.TrimSpace(it.Comments.Text),
+			Extrinsics:            extrinsics,
+		})
+	}
+	out.ComputedSubMin = subMin
+	out.ComputedSub = FormatMinor(subMin, currency)
+	out.ComputedTotalMin = subMin + shippingMin + taxMin
+	out.ComputedTotal = FormatMinor(out.ComputedTotalMin, currency)
+	out.Reconciled = out.ReportedTotalMin == out.ComputedTotalMin
+	return out, diags, nil
+}
+
+func mapConfirmationRequest(c *xmlConfirmationRequest) (*Confirmation, []Diagnostic, error) {
+	if len(c.Items) > MaxLineItems {
+		return nil, nil, fmt.Errorf("%w: confirmation items exceed %d", ErrTooLarge, MaxLineItems)
+	}
+	var diags []Diagnostic
+	out := &Confirmation{
+		ConfirmID:  strings.TrimSpace(c.Header.ConfirmID),
+		NoticeDate: strings.TrimSpace(c.Header.NoticeDate),
+		Type:       strings.TrimSpace(c.Header.Type),
+		OrderID:    strings.TrimSpace(c.OrderReference.OrderID),
+		OrderDate:  strings.TrimSpace(c.OrderReference.OrderDate),
+		PayloadRef: strings.TrimSpace(c.OrderReference.DocumentReference.PayloadID),
+		Comments:   strings.TrimSpace(c.Header.Comments.Text),
+		Extrinsics: mapExtrinsics(c.Header.Extrinsics),
+	}
+	for idx, it := range c.Items {
+		ln := idx + 1
+		if parsed, err := strconv.Atoi(strings.TrimSpace(it.LineNumber)); err == nil && parsed > 0 {
+			ln = parsed
+		}
+		qtyE4, err := ParseDecimalE4(it.Quantity)
+		if err != nil {
+			diags = append(diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_INVALID_DECIMAL",
+				Line:     ln,
+				Field:    "ConfirmationItem.quantity",
+				Message:  fmt.Sprintf("Invalid ConfirmationItem quantity %q: %v", it.Quantity, err),
+			})
+		}
+		statusQtyE4 := qtyE4
+		statusType := ""
+		estDelivery := ""
+		comments := ""
+		uom := strings.TrimSpace(it.UnitOfMeasure)
+		if it.Status != nil {
+			statusType = strings.TrimSpace(it.Status.Type)
+			estDelivery = strings.TrimSpace(it.Status.DeliveryDate)
+			comments = strings.TrimSpace(it.Status.Comments.Text)
+			if strings.TrimSpace(it.Status.Quantity) != "" {
+				if sq, sqErr := ParseDecimalE4(it.Status.Quantity); sqErr == nil {
+					statusQtyE4 = sq
+				} else {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_INVALID_DECIMAL",
+						Line:     ln,
+						Field:    "ConfirmationStatus.quantity",
+						Message:  fmt.Sprintf("Invalid ConfirmationStatus quantity %q: %v", it.Status.Quantity, sqErr),
+					})
+				}
+			}
+			if uom == "" {
+				uom = strings.TrimSpace(it.Status.UnitOfMeasure)
+			}
+		}
+		out.Items = append(out.Items, ConfirmationItem{
+			LineNumber:            ln,
+			QuantityE4:            qtyE4,
+			Quantity:              FormatE4(qtyE4),
+			UnitOfMeasure:         uom,
+			StatusType:            statusType,
+			StatusQuantityE4:      statusQtyE4,
+			StatusQuantity:        FormatE4(statusQtyE4),
+			EstimatedDeliveryDate: estDelivery,
+			Comments:              comments,
+		})
+	}
+	return out, diags, nil
+}
+
+func mapShipNoticeRequest(s *xmlShipNoticeRequest) (*ShipNotice, []Diagnostic, error) {
+	var diags []Diagnostic
+	out := &ShipNotice{
+		ShipmentID:        strings.TrimSpace(s.Header.ShipmentID),
+		NoticeDate:        strings.TrimSpace(s.Header.NoticeDate),
+		DeliveryDate:      strings.TrimSpace(s.Header.DeliveryDate),
+		Operation:         strings.TrimSpace(s.Header.Operation),
+		Comments:          strings.TrimSpace(s.Header.Comments.Text),
+		Extrinsics:        mapExtrinsics(s.Header.Extrinsics),
+		CarrierDomain:     strings.TrimSpace(s.ShipControl.CarrierIdentifier.Domain),
+		CarrierIdentifier: strings.TrimSpace(s.ShipControl.CarrierIdentifier.Value),
+		TrackingNumber:    strings.TrimSpace(s.ShipControl.ShipmentIdentifier),
+	}
+	if s.Portion != nil {
+		out.OrderID = strings.TrimSpace(s.Portion.OrderReference.OrderID)
+		out.OrderDate = strings.TrimSpace(s.Portion.OrderReference.OrderDate)
+		if len(s.Portion.Items) > MaxLineItems {
+			return nil, nil, fmt.Errorf("%w: ship notice items exceed %d", ErrTooLarge, MaxLineItems)
+		}
+		for idx, it := range s.Portion.Items {
+			ln := idx + 1
+			if parsed, err := strconv.Atoi(strings.TrimSpace(it.LineNumber)); err == nil && parsed > 0 {
+				ln = parsed
+			}
+			qtyE4, err := ParseDecimalE4(it.Quantity)
+			if err != nil {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_INVALID_DECIMAL",
+					Line:     ln,
+					Field:    "ShipNoticeItem.quantity",
+					Message:  fmt.Sprintf("Invalid ShipNoticeItem quantity %q: %v", it.Quantity, err),
+				})
+			}
+			out.Items = append(out.Items, ShipNoticeItem{
+				LineNumber:    ln,
+				QuantityE4:    qtyE4,
+				Quantity:      FormatE4(qtyE4),
+				UnitOfMeasure: strings.TrimSpace(it.UnitOfMeasure),
+			})
+		}
+	}
+	return out, diags, nil
+}
+
+func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*Invoice, []Diagnostic, error) {
+	var diags []Diagnostic
+	hdr := inv.Header
+	sum := inv.Summary
+
+	currency := strings.ToUpper(strings.TrimSpace(sum.SubtotalAmount.Money.Currency))
+	if currency == "" {
+		currency = strings.ToUpper(strings.TrimSpace(sum.NetAmount.Money.Currency))
+	}
+	if currency == "" {
+		currency = strings.ToUpper(strings.TrimSpace(sum.DueAmount.Money.Currency))
+	}
+	if currency == "" {
+		for _, ord := range inv.Orders {
+			for _, it := range ord.Items {
+				if c := strings.ToUpper(strings.TrimSpace(it.UnitPrice.Money.Currency)); c != "" {
+					currency = c
+					break
+				}
+			}
+			if currency != "" {
+				break
+			}
+		}
+	}
+	if currency == "" {
+		currency = "USD"
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_MISSING_CURRENCY",
+			Field:    "InvoiceDetailSummary.SubtotalAmount.Money.currency",
+			Message:  "Missing ISO 4217 currency attribute on InvoiceDetailRequest.",
+		})
+	}
+	scale := CurrencyScale(currency)
+
+	payDays := 0
+	if hdr.PaymentTerm != nil {
+		payDays, _ = strconv.Atoi(strings.TrimSpace(hdr.PaymentTerm.PayInNumberOfDays))
+	}
+	purpose := strings.TrimSpace(hdr.Purpose)
+	if purpose == "" {
+		purpose = "standard"
+	}
+	operation := strings.TrimSpace(hdr.Operation)
+	if operation == "" {
+		operation = "new"
+	}
+
+	out := &Invoice{
+		InvoiceID:        strings.TrimSpace(hdr.InvoiceID),
+		InvoiceDate:      strings.TrimSpace(hdr.InvoiceDate),
+		Purpose:          purpose,
+		Operation:        operation,
+		Currency:         currency,
+		PaymentTermDays:  payDays,
+		IsTaxInLine:      strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsTaxInLine), "yes"),
+		IsShippingInLine: strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsShippingInLine), "yes"),
+		Comments:         strings.TrimSpace(hdr.Comments.Text),
+		Extrinsics:       mapExtrinsics(hdr.Extrinsics),
+	}
+	for _, p := range hdr.Partners {
+		out.Partners = append(out.Partners, mapContact(p.Contact))
+	}
+
+	var computedSub int64
+	totalItems := 0
+	for _, ord := range inv.Orders {
+		if out.OrderID == "" {
+			out.OrderID = strings.TrimSpace(ord.OrderInfo.OrderReference.OrderID)
+			out.OrderDate = strings.TrimSpace(ord.OrderInfo.OrderReference.OrderDate)
+			out.OrderPayloadRef = strings.TrimSpace(ord.OrderInfo.OrderReference.DocumentReference.PayloadID)
+		}
+		totalItems += len(ord.Items)
+		if totalItems > MaxLineItems {
+			return nil, nil, fmt.Errorf("%w: invoice items exceed %d", ErrTooLarge, MaxLineItems)
+		}
+		for idx, it := range ord.Items {
+			ln := idx + 1
+			if parsed, err := strconv.Atoi(strings.TrimSpace(it.InvoiceLineNumber)); err == nil && parsed > 0 {
+				ln = parsed
+			}
+			refLN, _ := strconv.Atoi(strings.TrimSpace(it.ItemRef.LineNumber))
+
+			qtyE4, err := ParseDecimalE4(it.Quantity)
+			if err != nil {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_INVALID_DECIMAL",
+					Line:     ln,
+					Field:    "InvoiceDetailItem.quantity",
+					Message:  fmt.Sprintf("Invalid InvoiceDetailItem quantity %q: %v", it.Quantity, err),
+				})
+			}
+			priceE4, err := ParseDecimalE4(it.UnitPrice.Money.Amount)
+			if err != nil {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_INVALID_DECIMAL",
+					Line:     ln,
+					Field:    "InvoiceDetailItem.UnitPrice.Money",
+					Message:  fmt.Sprintf("Invalid UnitPrice %q: %v", it.UnitPrice.Money.Amount, err),
+				})
+			}
+
+			itemCur := strings.ToUpper(strings.TrimSpace(it.UnitPrice.Money.Currency))
+			if itemCur == "" {
+				itemCur = strings.ToUpper(strings.TrimSpace(it.SubtotalAmount.Money.Currency))
+			}
+			if itemCur == "" {
+				itemCur = currency
+			}
+
+			compSub := MultiplyQtyPriceMinor(qtyE4, priceE4, scale, opts.Rounding)
+			repSub := compSub
+			if strings.TrimSpace(it.SubtotalAmount.Money.Amount) != "" {
+				repSub, _ = parseMoneyOrWarn(it.SubtotalAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.SubtotalAmount", &diags)
+			}
+			computedSub += repSub
+
+			var lineTaxMin int64
+			var taxDetails []TaxDetail
+			hasTax := it.Tax != nil
+			if it.Tax != nil {
+				lineTaxMin, _ = parseMoneyOrWarn(it.Tax.Money.Amount, itemCur, ln, "InvoiceDetailItem.Tax", &diags)
+				taxDetails = mapTaxDetails(it.Tax.TaxDetails, itemCur, &diags, ln)
+			}
+
+			var repGrossMin int64
+			hasGross := strings.TrimSpace(it.GrossAmount.Money.Amount) != ""
+			if hasGross {
+				repGrossMin, _ = parseMoneyOrWarn(it.GrossAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.GrossAmount", &diags)
+			}
+			var repNetMin int64
+			hasNet := strings.TrimSpace(it.NetAmount.Money.Amount) != ""
+			if hasNet {
+				repNetMin, _ = parseMoneyOrWarn(it.NetAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.NetAmount", &diags)
+			}
+
+			out.Items = append(out.Items, InvoiceItem{
+				InvoiceLineNumber:     ln,
+				ReferenceLineNumber:   refLN,
+				QuantityE4:            qtyE4,
+				Quantity:              FormatE4(qtyE4),
+				UnitOfMeasure:         strings.TrimSpace(it.UnitOfMeasure),
+				UnitPriceE4:           priceE4,
+				UnitPrice:             FormatE4(priceE4),
+				Currency:              itemCur,
+				SupplierPartID:        strings.TrimSpace(it.ItemRef.ItemID.SupplierPartID),
+				Description:           strings.TrimSpace(it.ItemRef.Description.Text),
+				ReportedSubtotalMinor: repSub,
+				ComputedSubtotalMinor: compSub,
+				Subtotal:              FormatMinor(compSub, itemCur),
+				HasTax:                hasTax,
+				TaxMinor:              lineTaxMin,
+				Tax:                   FormatMinor(lineTaxMin, itemCur),
+				TaxDetails:            taxDetails,
+				HasGross:              hasGross,
+				ReportedGrossMinor:    repGrossMin,
+				HasNet:                hasNet,
+				ReportedNetMinor:      repNetMin,
+				Extrinsics:            mapExtrinsics(it.Extrinsics),
+			})
+		}
+	}
+
+	repSumSub, _ := parseMoneyOrWarn(sum.SubtotalAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.SubtotalAmount", &diags)
+	var sumTaxMin int64
+	var sumTaxDetails []TaxDetail
+	if sum.Tax != nil {
+		sumTaxMin, _ = parseMoneyOrWarn(sum.Tax.Money.Amount, currency, 0, "InvoiceDetailSummary.Tax", &diags)
+		sumTaxDetails = mapTaxDetails(sum.Tax.TaxDetails, currency, &diags, 0)
+	}
+	var shipMin, handMin, discMin, depMin int64
+	if sum.ShippingAmount != nil {
+		shipMin, _ = parseMoneyOrWarn(sum.ShippingAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.ShippingAmount", &diags)
+	}
+	if sum.SpecialHandlingAmount != nil {
+		handMin, _ = parseMoneyOrWarn(sum.SpecialHandlingAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.SpecialHandlingAmount", &diags)
+	}
+	if sum.InvoiceDetailDiscount != nil {
+		discMin, _ = parseMoneyOrWarn(sum.InvoiceDetailDiscount.Money.Amount, currency, 0, "InvoiceDetailSummary.InvoiceDetailDiscount", &diags)
+	} else if sum.Discount != nil {
+		discMin, _ = parseMoneyOrWarn(sum.Discount.Money.Amount, currency, 0, "InvoiceDetailSummary.Discount", &diags)
+	}
+	if sum.DepositAmount != nil {
+		depMin, _ = parseMoneyOrWarn(sum.DepositAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.DepositAmount", &diags)
+	}
+
+	hasGross := strings.TrimSpace(sum.GrossAmount.Money.Amount) != ""
+	var repGrossMin int64
+	if hasGross {
+		repGrossMin, _ = parseMoneyOrWarn(sum.GrossAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.GrossAmount", &diags)
+	}
+	hasNet := strings.TrimSpace(sum.NetAmount.Money.Amount) != ""
+	var repNetMin int64
+	if hasNet {
+		repNetMin, _ = parseMoneyOrWarn(sum.NetAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.NetAmount", &diags)
+	}
+	hasDue := strings.TrimSpace(sum.DueAmount.Money.Amount) != ""
+	var repDueMin int64
+	if hasDue {
+		repDueMin, _ = parseMoneyOrWarn(sum.DueAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.DueAmount", &diags)
+	}
+
+	compGross := computedSub + sumTaxMin + shipMin + handMin
+	compNet := compGross - discMin
+	compDue := compNet - depMin
+
+	out.Summary = InvoiceSummary{
+		Currency:              currency,
+		MinorUnitScale:        scale,
+		ReportedSubtotalMinor: repSumSub,
+		ComputedSubtotalMinor: computedSub,
+		Subtotal:              FormatMinor(computedSub, currency),
+		TaxMinor:              sumTaxMin,
+		Tax:                   FormatMinor(sumTaxMin, currency),
+		TaxDetails:            sumTaxDetails,
+		ShippingMinor:         shipMin,
+		Shipping:              FormatMinor(shipMin, currency),
+		SpecialHandlingMinor:  handMin,
+		SpecialHandling:       FormatMinor(handMin, currency),
+		DiscountMinor:         discMin,
+		Discount:              FormatMinor(discMin, currency),
+		DepositMinor:          depMin,
+		Deposit:               FormatMinor(depMin, currency),
+		HasGross:              hasGross,
+		ReportedGrossMinor:    repGrossMin,
+		ComputedGrossMinor:    compGross,
+		Gross:                 FormatMinor(compGross, currency),
+		HasNet:                hasNet,
+		ReportedNetMinor:      repNetMin,
+		ComputedNetMinor:      compNet,
+		Net:                   FormatMinor(compNet, currency),
+		HasDue:                hasDue,
+		ReportedDueMinor:      repDueMin,
+		ComputedDueMinor:      compDue,
+		Due:                   FormatMinor(compDue, currency),
+	}
+	return out, diags, nil
+}
+
+func mapTaxDetails(list []xmlTaxDetail, currency string, diags *[]Diagnostic, line int) []TaxDetail {
+	var out []TaxDetail
+	for _, td := range list {
+		cur := strings.ToUpper(strings.TrimSpace(td.TaxAmount.Money.Currency))
+		if cur == "" {
+			cur = currency
+		}
+		taxAmt, _ := parseMoneyOrWarn(td.TaxAmount.Money.Amount, cur, line, "TaxDetail.TaxAmount", diags)
+		var taxable int64
+		if strings.TrimSpace(td.TaxableAmount.Money.Amount) != "" {
+			taxable, _ = parseMoneyOrWarn(td.TaxableAmount.Money.Amount, cur, line, "TaxDetail.TaxableAmount", diags)
+		}
+		var rateE4 int64
+		var rateStr string
+		if strings.TrimSpace(td.PercentageRate) != "" {
+			if r, err := ParseDecimalE4(td.PercentageRate); err == nil {
+				rateE4 = r
+				rateStr = FormatE4(r)
+			}
+		}
+		out = append(out, TaxDetail{
+			Category:         strings.TrimSpace(td.Category),
+			Purpose:          strings.TrimSpace(td.Purpose),
+			PercentageRateE4: rateE4,
+			PercentageRate:   rateStr,
+			TaxableMinor:     taxable,
+			TaxAmountMinor:   taxAmt,
+			TaxAmount:        FormatMinor(taxAmt, cur),
+			Currency:         cur,
+			Description:      strings.TrimSpace(td.Description.Text),
+		})
+	}
+	return out
+}
+
+func parseMoneyOrWarn(raw, currency string, line int, field string, diags *[]Diagnostic) (int64, error) {
+	if strings.TrimSpace(raw) == "" {
+		return 0, nil
+	}
+	val, err := ParseMoneyMinor(raw, currency)
+	if err != nil {
+		*diags = append(*diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_INVALID_DECIMAL",
+			Line:     line,
+			Field:    field,
+			Message:  fmt.Sprintf("Invalid monetary amount %q for %s: %v", raw, currency, err),
+		})
+		return 0, err
+	}
+	return val, nil
+}
+
+func mapContact(c xmlContact) Contact {
+	out := Contact{
+		Role:  strings.TrimSpace(c.Role),
+		Name:  strings.TrimSpace(c.Name.Text),
+		Email: strings.TrimSpace(c.Email),
+		Phone: formatPhone(c.Phone),
+	}
+	if len(c.PostalAddresses) > 0 {
+		addr := mapPostalToAddress(c.PostalAddresses[0], "", out.Name, out.Email, out.Phone)
+		out.Address = &addr
+	}
+	return out
+}
+
+func mapAddress(a *xmlAddress) Address {
+	if a == nil {
+		return Address{}
+	}
+	phone := formatPhone(a.Phone)
+	return mapPostalToAddress(a.PostalAddress, strings.TrimSpace(a.AddressID), strings.TrimSpace(a.Name.Text), strings.TrimSpace(a.Email), phone)
+}
+
+func mapPostalToAddress(p xmlPostalAddress, id, name, email, phone string) Address {
+	addr := Address{
+		AddressID: id,
+		Name:      name,
+		City:      strings.TrimSpace(p.City),
+		State:     strings.TrimSpace(p.State),
+		Postal:    strings.TrimSpace(p.PostalCode),
+		Country:   strings.TrimSpace(p.Country.ISOCountryCode),
+		Email:     email,
+		Phone:     phone,
+	}
+	if addr.Country == "" {
+		addr.Country = strings.TrimSpace(p.Country.Text)
+	}
+	for _, d := range p.DeliverTo {
+		if s := strings.TrimSpace(d); s != "" {
+			addr.DeliverTo = append(addr.DeliverTo, s)
+		}
+	}
+	for _, st := range p.Street {
+		if s := strings.TrimSpace(st); s != "" {
+			addr.Street = append(addr.Street, s)
+		}
+	}
+	return addr
+}
+
+func formatPhone(p *xmlPhone) string {
+	if p == nil {
+		return ""
+	}
+	tn := p.TelephoneNumber
+	parts := make([]string, 0, 3)
+	if cc := strings.TrimSpace(tn.CountryCode.Text); cc != "" {
+		parts = append(parts, "+"+cc)
+	}
+	if ac := strings.TrimSpace(tn.AreaOrCityCode); ac != "" {
+		parts = append(parts, ac)
+	}
+	if num := strings.TrimSpace(tn.Number); num != "" {
+		parts = append(parts, num)
+	}
+	return strings.Join(parts, "-")
+}
+
+func firstClassification(list []xmlClassification) (string, string) {
+	for _, c := range list {
+		if strings.EqualFold(strings.TrimSpace(c.Domain), "UNSPSC") {
+			return strings.TrimSpace(c.Value), strings.TrimSpace(c.Domain)
+		}
+	}
+	if len(list) > 0 {
+		return strings.TrimSpace(list[0].Value), strings.TrimSpace(list[0].Domain)
+	}
+	return "", ""
+}
+
+func mapExtrinsics(list []xmlExtrinsic) map[string]string {
+	if len(list) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(list))
+	for _, e := range list {
+		k := strings.TrimSpace(e.Name)
+		if k != "" {
+			out[k] = strings.TrimSpace(e.Value)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func mergeExtrinsics(a, b map[string]string) map[string]string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a)+len(b))
+	for k, v := range a {
+		out[k] = v
+	}
+	for k, v := range b {
+		out[k] = v
+	}
+	return out
+}
+
+func safeStatusText(s *xmlStatus) string {
+	if s == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.Text)
+}
+
+func safeStatusBody(s *xmlStatus) string {
+	if s == nil {
+		return ""
+	}
+	return strings.TrimSpace(s.Body)
+}
+
+// --- Internal encoding/xml decoding structs ---
+
+type xmlCXML struct {
+	XMLName   xml.Name     `xml:"cXML"`
+	PayloadID string       `xml:"payloadID,attr"`
+	Timestamp string       `xml:"timestamp,attr"`
+	Lang      string       `xml:"lang,attr"`
+	Version   string       `xml:"version,attr"`
+	Header    *xmlHeader   `xml:"Header"`
+	Request   *xmlRequest  `xml:"Request"`
+	Message   *xmlMessage  `xml:"Message"`
+	Response  *xmlResponse `xml:"Response"`
+}
+
+type xmlHeader struct {
+	From   xmlParty       `xml:"From"`
+	To     xmlParty       `xml:"To"`
+	Sender xmlSenderParty `xml:"Sender"`
+}
+
+type xmlParty struct {
+	Credentials []xmlCredential `xml:"Credential"`
+}
+
+type xmlSenderParty struct {
+	Credentials []xmlCredential `xml:"Credential"`
+	UserAgent   string          `xml:"UserAgent"`
+}
+
+type xmlCredential struct {
+	Domain       string `xml:"domain,attr"`
+	Identity     string `xml:"Identity"`
+	SharedSecret string `xml:"SharedSecret"`
+}
+
+type xmlRequest struct {
+	DeploymentMode       string                   `xml:"deploymentMode,attr"`
+	PunchOutSetupRequest *xmlPunchOutSetupRequest `xml:"PunchOutSetupRequest"`
+	OrderRequest         *xmlOrderRequest         `xml:"OrderRequest"`
+	ConfirmationRequest  *xmlConfirmationRequest  `xml:"ConfirmationRequest"`
+	ShipNoticeRequest    *xmlShipNoticeRequest    `xml:"ShipNoticeRequest"`
+	InvoiceDetailRequest *xmlInvoiceDetailRequest `xml:"InvoiceDetailRequest"`
+	StatusUpdateRequest  *xmlStatusUpdateRequest  `xml:"StatusUpdateRequest"`
+	ProfileRequest       *xmlProfileRequest       `xml:"ProfileRequest"`
+}
+
+type xmlMessage struct {
+	DeploymentMode       string                   `xml:"deploymentMode,attr"`
+	PunchOutOrderMessage *xmlPunchOutOrderMessage `xml:"PunchOutOrderMessage"`
+}
+
+type xmlResponse struct {
+	Status                xmlStatus                 `xml:"Status"`
+	PunchOutSetupResponse *xmlPunchOutSetupResponse `xml:"PunchOutSetupResponse"`
+	ProfileResponse       *xmlProfileResponse       `xml:"ProfileResponse"`
+}
+
+type xmlStatus struct {
+	Code string `xml:"code,attr"`
+	Text string `xml:"text,attr"`
+	Body string `xml:",chardata"`
+}
+
+type xmlPunchOutSetupResponse struct {
+	StartPage struct {
+		URL string `xml:"URL"`
+	} `xml:"StartPage"`
+}
+
+type xmlProfileResponse struct {
+	EffectiveDate string `xml:"effectiveDate,attr"`
+	LastRefresh   string `xml:"lastRefresh,attr"`
+}
+
+type xmlProfileRequest struct{}
+
+type xmlStatusUpdateRequest struct {
+	DocumentReference xmlDocumentReference `xml:"DocumentReference"`
+	Status            *xmlStatus           `xml:"Status"`
+}
+
+type xmlPunchOutSetupRequest struct {
+	Operation       string         `xml:"operation,attr"`
+	BuyerCookie     string         `xml:"BuyerCookie"`
+	Extrinsics      []xmlExtrinsic `xml:"Extrinsic"`
+	BrowserFormPost struct {
+		URL string `xml:"URL"`
+	} `xml:"BrowserFormPost"`
+	SupplierSetup struct {
+		URL string `xml:"URL"`
+	} `xml:"SupplierSetup"`
+	Contacts     []xmlContact `xml:"Contact"`
+	ShipTo       *xmlShipTo   `xml:"ShipTo"`
+	SelectedItem *struct {
+		ItemID xmlItemID `xml:"ItemID"`
+	} `xml:"SelectedItem"`
+}
+
+type xmlPunchOutOrderMessage struct {
+	BuyerCookie string `xml:"BuyerCookie"`
+	Header      struct {
+		OperationAllowed string   `xml:"operationAllowed,attr"`
+		Total            xmlTotal `xml:"Total"`
+	} `xml:"PunchOutOrderMessageHeader"`
+	Items []xmlItemIn `xml:"ItemIn"`
+}
+
+type xmlItemIn struct {
+	Quantity   string         `xml:"quantity,attr"`
+	ItemID     xmlItemID      `xml:"ItemID"`
+	ItemDetail xmlItemDetail  `xml:"ItemDetail"`
+	Extrinsics []xmlExtrinsic `xml:"Extrinsic"`
+}
+
+type xmlOrderRequest struct {
+	Header xmlOrderRequestHeader `xml:"OrderRequestHeader"`
+	Items  []xmlItemOut          `xml:"ItemOut"`
+}
+
+type xmlOrderRequestHeader struct {
+	OrderID     string          `xml:"orderID,attr"`
+	OrderDate   string          `xml:"orderDate,attr"`
+	Type        string          `xml:"type,attr"`
+	OrderType   string          `xml:"orderType,attr"`
+	Total       xmlTotal        `xml:"Total"`
+	ShipTo      *xmlShipTo      `xml:"ShipTo"`
+	BillTo      *xmlBillTo      `xml:"BillTo"`
+	Shipping    *xmlMoneyDesc   `xml:"Shipping"`
+	Tax         *xmlMoneyDesc   `xml:"Tax"`
+	PaymentTerm *xmlPaymentTerm `xml:"PaymentTerm"`
+	Contacts    []xmlContact    `xml:"Contact"`
+	Comments    xmlLangText     `xml:"Comments"`
+	Extrinsics  []xmlExtrinsic  `xml:"Extrinsic"`
+}
+
+type xmlItemOut struct {
+	Quantity              string         `xml:"quantity,attr"`
+	LineNumber            string         `xml:"lineNumber,attr"`
+	RequestedDeliveryDate string         `xml:"requestedDeliveryDate,attr"`
+	ItemID                xmlItemID      `xml:"ItemID"`
+	ItemDetail            xmlItemDetail  `xml:"ItemDetail"`
+	Comments              xmlLangText    `xml:"Comments"`
+	Extrinsics            []xmlExtrinsic `xml:"Extrinsic"`
+}
+
+type xmlConfirmationRequest struct {
+	Header struct {
+		ConfirmID  string         `xml:"confirmID,attr"`
+		NoticeDate string         `xml:"noticeDate,attr"`
+		Type       string         `xml:"type,attr"`
+		Comments   xmlLangText    `xml:"Comments"`
+		Extrinsics []xmlExtrinsic `xml:"Extrinsic"`
+	} `xml:"ConfirmationHeader"`
+	OrderReference xmlOrderReference     `xml:"OrderReference"`
+	Items          []xmlConfirmationItem `xml:"ConfirmationItem"`
+}
+
+type xmlConfirmationItem struct {
+	Quantity      string `xml:"quantity,attr"`
+	LineNumber    string `xml:"lineNumber,attr"`
+	UnitOfMeasure string `xml:"UnitOfMeasure"`
+	Status        *struct {
+		Type          string      `xml:"type,attr"`
+		Quantity      string      `xml:"quantity,attr"`
+		DeliveryDate  string      `xml:"deliveryDate,attr"`
+		UnitOfMeasure string      `xml:"UnitOfMeasure"`
+		Comments      xmlLangText `xml:"Comments"`
+	} `xml:"ConfirmationStatus"`
+}
+
+type xmlShipNoticeRequest struct {
+	Header struct {
+		ShipmentID   string         `xml:"shipmentID,attr"`
+		NoticeDate   string         `xml:"noticeDate,attr"`
+		DeliveryDate string         `xml:"deliveryDate,attr"`
+		Operation    string         `xml:"operation,attr"`
+		Comments     xmlLangText    `xml:"Comments"`
+		Extrinsics   []xmlExtrinsic `xml:"Extrinsic"`
+	} `xml:"ShipNoticeHeader"`
+	ShipControl struct {
+		CarrierIdentifier struct {
+			Domain string `xml:"domain,attr"`
+			Value  string `xml:",chardata"`
+		} `xml:"CarrierIdentifier"`
+		ShipmentIdentifier string `xml:"ShipmentIdentifier"`
+	} `xml:"ShipControl"`
+	Portion *struct {
+		OrderReference xmlOrderReference `xml:"OrderReference"`
+		Items          []struct {
+			LineNumber    string `xml:"lineNumber,attr"`
+			Quantity      string `xml:"quantity,attr"`
+			UnitOfMeasure string `xml:"UnitOfMeasure"`
+		} `xml:"ShipNoticeItem"`
+	} `xml:"ShipNoticePortion"`
+}
+
+type xmlInvoiceDetailRequest struct {
+	Header  xmlInvoiceHeader  `xml:"InvoiceDetailRequestHeader"`
+	Orders  []xmlInvoiceOrder `xml:"InvoiceDetailOrder"`
+	Summary xmlInvoiceSummary `xml:"InvoiceDetailSummary"`
+}
+
+type xmlInvoiceHeader struct {
+	InvoiceID     string `xml:"invoiceID,attr"`
+	Purpose       string `xml:"purpose,attr"`
+	Operation     string `xml:"operation,attr"`
+	InvoiceDate   string `xml:"invoiceDate,attr"`
+	LineIndicator struct {
+		IsTaxInLine      string `xml:"isTaxInLine,attr"`
+		IsShippingInLine string `xml:"isShippingInLine,attr"`
+	} `xml:"InvoiceDetailLineIndicator"`
+	Partners    []xmlInvoicePartner `xml:"InvoicePartner"`
+	PaymentTerm *xmlPaymentTerm     `xml:"PaymentTerm"`
+	Comments    xmlLangText         `xml:"Comments"`
+	Extrinsics  []xmlExtrinsic      `xml:"Extrinsic"`
+}
+
+type xmlInvoicePartner struct {
+	Contact xmlContact `xml:"Contact"`
+}
+
+type xmlInvoiceOrder struct {
+	OrderInfo struct {
+		OrderReference xmlOrderReference `xml:"OrderReference"`
+	} `xml:"InvoiceDetailOrderInfo"`
+	Items []xmlInvoiceDetailItem `xml:"InvoiceDetailItem"`
+}
+
+type xmlInvoiceDetailItem struct {
+	InvoiceLineNumber string   `xml:"invoiceLineNumber,attr"`
+	Quantity          string   `xml:"quantity,attr"`
+	UnitOfMeasure     string   `xml:"UnitOfMeasure"`
+	UnitPrice         xmlTotal `xml:"UnitPrice"`
+	ItemRef           struct {
+		LineNumber  string      `xml:"lineNumber,attr"`
+		ItemID      xmlItemID   `xml:"ItemID"`
+		Description xmlLangText `xml:"Description"`
+	} `xml:"InvoiceDetailItemReference"`
+	SubtotalAmount xmlTotal       `xml:"SubtotalAmount"`
+	Tax            *xmlTax        `xml:"Tax"`
+	GrossAmount    xmlTotal       `xml:"GrossAmount"`
+	NetAmount      xmlTotal       `xml:"NetAmount"`
+	Extrinsics     []xmlExtrinsic `xml:"Extrinsic"`
+}
+
+type xmlInvoiceSummary struct {
+	SubtotalAmount        xmlTotal  `xml:"SubtotalAmount"`
+	Tax                   *xmlTax   `xml:"Tax"`
+	SpecialHandlingAmount *xmlTotal `xml:"SpecialHandlingAmount"`
+	ShippingAmount        *xmlTotal `xml:"ShippingAmount"`
+	InvoiceDetailDiscount *xmlTotal `xml:"InvoiceDetailDiscount"`
+	Discount              *xmlTotal `xml:"Discount"`
+	GrossAmount           xmlTotal  `xml:"GrossAmount"`
+	NetAmount             xmlTotal  `xml:"NetAmount"`
+	DepositAmount         *xmlTotal `xml:"DepositAmount"`
+	DueAmount             xmlTotal  `xml:"DueAmount"`
+}
+
+type xmlTax struct {
+	Money       xmlMoney       `xml:"Money"`
+	Description xmlLangText    `xml:"Description"`
+	TaxDetails  []xmlTaxDetail `xml:"TaxDetail"`
+}
+
+type xmlTaxDetail struct {
+	Category       string      `xml:"category,attr"`
+	Purpose        string      `xml:"purpose,attr"`
+	PercentageRate string      `xml:"percentageRate,attr"`
+	TaxableAmount  xmlTotal    `xml:"TaxableAmount"`
+	TaxAmount      xmlTotal    `xml:"TaxAmount"`
+	Description    xmlLangText `xml:"Description"`
+}
+
+type xmlOrderReference struct {
+	OrderID           string               `xml:"orderID,attr"`
+	OrderDate         string               `xml:"orderDate,attr"`
+	DocumentReference xmlDocumentReference `xml:"DocumentReference"`
+}
+
+type xmlDocumentReference struct {
+	PayloadID string `xml:"payloadID,attr"`
+}
+
+type xmlItemID struct {
+	SupplierPartID    string `xml:"SupplierPartID"`
+	SupplierPartAuxID string `xml:"SupplierPartAuxiliaryID"`
+}
+
+type xmlItemDetail struct {
+	UnitPrice          xmlTotal            `xml:"UnitPrice"`
+	Description        xmlLangText         `xml:"Description"`
+	UnitOfMeasure      string              `xml:"UnitOfMeasure"`
+	Classifications    []xmlClassification `xml:"Classification"`
+	ManufacturerPartID string              `xml:"ManufacturerPartID"`
+	ManufacturerName   string              `xml:"ManufacturerName"`
+	LeadTime           string              `xml:"LeadTime"`
+	Extrinsics         []xmlExtrinsic      `xml:"Extrinsic"`
+}
+
+type xmlClassification struct {
+	Domain string `xml:"domain,attr"`
+	Value  string `xml:",chardata"`
+}
+
+type xmlExtrinsic struct {
+	Name  string `xml:"name,attr"`
+	Value string `xml:",chardata"`
+}
+
+type xmlTotal struct {
+	Money xmlMoney `xml:"Money"`
+}
+
+type xmlMoneyDesc struct {
+	Money       xmlMoney    `xml:"Money"`
+	Description xmlLangText `xml:"Description"`
+}
+
+type xmlMoney struct {
+	Currency string `xml:"currency,attr"`
+	Amount   string `xml:",chardata"`
+}
+
+type xmlPaymentTerm struct {
+	PayInNumberOfDays string `xml:"payInNumberOfDays,attr"`
+}
+
+type xmlShipTo struct {
+	Address *xmlAddress `xml:"Address"`
+}
+
+type xmlBillTo struct {
+	Address *xmlAddress `xml:"Address"`
+}
+
+type xmlContact struct {
+	Role            string             `xml:"role,attr"`
+	Name            xmlLangText        `xml:"Name"`
+	PostalAddresses []xmlPostalAddress `xml:"PostalAddress"`
+	Email           string             `xml:"Email"`
+	Phone           *xmlPhone          `xml:"Phone"`
+}
+
+type xmlAddress struct {
+	AddressID     string           `xml:"addressID,attr"`
+	Name          xmlLangText      `xml:"Name"`
+	PostalAddress xmlPostalAddress `xml:"PostalAddress"`
+	Email         string           `xml:"Email"`
+	Phone         *xmlPhone        `xml:"Phone"`
+}
+
+type xmlPostalAddress struct {
+	Name       string   `xml:"name,attr"`
+	DeliverTo  []string `xml:"DeliverTo"`
+	Street     []string `xml:"Street"`
+	City       string   `xml:"City"`
+	State      string   `xml:"State"`
+	PostalCode string   `xml:"PostalCode"`
+	Country    struct {
+		ISOCountryCode string `xml:"isoCountryCode,attr"`
+		Text           string `xml:",chardata"`
+	} `xml:"Country"`
+}
+
+type xmlPhone struct {
+	TelephoneNumber struct {
+		CountryCode struct {
+			ISOCountryCode string `xml:"isoCountryCode,attr"`
+			Text           string `xml:",chardata"`
+		} `xml:"CountryCode"`
+		AreaOrCityCode string `xml:"AreaOrCityCode"`
+		Number         string `xml:"Number"`
+	} `xml:"TelephoneNumber"`
+}
+
+type xmlLangText struct {
+	Lang string `xml:"lang,attr"`
+	Text string `xml:",chardata"`
+}

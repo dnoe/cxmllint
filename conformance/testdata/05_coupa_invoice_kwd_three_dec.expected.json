@@ -1,0 +1,15 @@
+{
+  "name": "05_coupa_invoice_kwd_three_dec",
+  "kind": "cxml",
+  "doc_type": "InvoiceDetailRequest",
+  "invoice_id": "INV-KWD-05",
+  "order_id": "PO-KWD-5",
+  "currency": "KWD",
+  "minor_unit_scale": 3,
+  "reconciled": true,
+  "item_count": 1,
+  "subtotal_minor": 24690,
+  "tax_minor": 0,
+  "net_minor": 24690,
+  "round_trip": true
+}

@@ -1,0 +1,17 @@
+{
+  "name": "03_coupa_invoice_float_drift",
+  "kind": "cxml",
+  "doc_type": "InvoiceDetailRequest",
+  "invoice_id": "INV-DRIFT-03",
+  "order_id": "PO-DRIFT",
+  "currency": "USD",
+  "minor_unit_scale": 2,
+  "reconciled": true,
+  "item_count": 1,
+  "subtotal_minor": 3001,
+  "net_minor": 3001,
+  "diagnostic_codes": [
+    "ERR_LINE_MATH_MISMATCH"
+  ],
+  "round_trip": false
+}

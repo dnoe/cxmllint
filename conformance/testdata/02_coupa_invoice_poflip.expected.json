@@ -1,0 +1,21 @@
+{
+  "name": "02_coupa_invoice_poflip",
+  "kind": "cxml",
+  "doc_type": "InvoiceDetailRequest",
+  "invoice_id": "INV-2026-9002",
+  "order_id": "PO-2026-8801",
+  "currency": "USD",
+  "minor_unit_scale": 2,
+  "reconciled": true,
+  "item_count": 1,
+  "subtotal_minor": 10000,
+  "tax_minor": 825,
+  "shipping_minor": 1500,
+  "discount_minor": 500,
+  "net_minor": 11825,
+  "due_minor": 11825,
+  "extrinsics": {
+    "PaymentTermsCode": "NET30"
+  },
+  "round_trip": true
+}

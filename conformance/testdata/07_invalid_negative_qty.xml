@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/InvoiceDetail.dtd">
+<cXML payloadID="inv-neg-07" timestamp="2026-12-10T01:35:00Z" xml:lang="en-US">
+  <Header>
+    <From><Credential domain="DUNS"><Identity>111</Identity></Credential></From>
+    <To><Credential domain="DUNS"><Identity>222</Identity></Credential></To>
+    <Sender><Credential domain="DUNS"><Identity>111</Identity><SharedSecret>sec</SharedSecret></Credential></Sender>
+  </Header>
+  <Request deploymentMode="production">
+    <InvoiceDetailRequest>
+      <InvoiceDetailRequestHeader invoiceID="INV-NEG-07" purpose="standard" operation="new" invoiceDate="2026-12-10">
+        <InvoiceDetailHeaderIndicator/>
+        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+      </InvoiceDetailRequestHeader>
+      <InvoiceDetailOrder>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-7"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailItem invoiceLineNumber="1" quantity="-1">
+          <UnitOfMeasure>EA</UnitOfMeasure>
+          <UnitPrice><Money currency="USD">10.00</Money></UnitPrice>
+          <InvoiceDetailItemReference lineNumber="1"><ItemID><SupplierPartID>BAD-1</SupplierPartID></ItemID><Description xml:lang="en">Illegal Negative</Description></InvoiceDetailItemReference>
+          <SubtotalAmount><Money currency="USD">-10.00</Money></SubtotalAmount>
+        </InvoiceDetailItem>
+      </InvoiceDetailOrder>
+      <InvoiceDetailSummary>
+        <SubtotalAmount><Money currency="USD">-10.00</Money></SubtotalAmount>
+        <Tax><Money currency="USD">0.00</Money></Tax>
+        <NetAmount><Money currency="USD">-10.00</Money></NetAmount>
+      </InvoiceDetailSummary>
+    </InvoiceDetailRequest>
+  </Request>
+</cXML>

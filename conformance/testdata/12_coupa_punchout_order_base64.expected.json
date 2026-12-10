@@ -1,0 +1,12 @@
+{
+  "name": "12_coupa_punchout_order_base64",
+  "kind": "cxml",
+  "doc_type": "PunchOutOrderMessage",
+  "buyer_cookie": "COUPA-SESSION-7788",
+  "currency": "EUR",
+  "minor_unit_scale": 2,
+  "reconciled": true,
+  "item_count": 1,
+  "total_minor": 34900,
+  "round_trip": true
+}

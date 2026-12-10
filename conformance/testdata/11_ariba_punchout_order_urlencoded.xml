@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/cXML.dtd">
+<cXML payloadID="po-cart-11@supplier" timestamp="2026-12-10T01:46:00Z" xml:lang="en-US">
+  <Header>
+    <From><Credential domain="NetworkId"><Identity>AN01000009999</Identity></Credential></From>
+    <To><Credential domain="NetworkId"><Identity>AN01000001234</Identity></Credential></To>
+    <Sender><Credential domain="NetworkId"><Identity>AN01000009999</Identity><SharedSecret>sup-sec</SharedSecret></Credential></Sender>
+  </Header>
+  <Message deploymentMode="production">
+    <PunchOutOrderMessage>
+      <BuyerCookie>334729384729-ARIBA</BuyerCookie>
+      <PunchOutOrderMessageHeader operationAllowed="edit">
+        <Total><Money currency="USD">211.00</Money></Total>
+      </PunchOutOrderMessageHeader>
+      <ItemIn quantity="2">
+        <ItemID><SupplierPartID>HELMET-PRO</SupplierPartID></ItemID>
+        <ItemDetail>
+          <UnitPrice><Money currency="USD">45.50</Money></UnitPrice>
+          <Description xml:lang="en-US">Industrial Safety Helmet</Description>
+          <UnitOfMeasure>EA</UnitOfMeasure>
+          <Classification domain="UNSPSC">46181700</Classification>
+        </ItemDetail>
+      </ItemIn>
+      <ItemIn quantity="10">
+        <ItemID><SupplierPartID>GLOVE-HD</SupplierPartID></ItemID>
+        <ItemDetail>
+          <UnitPrice><Money currency="USD">12.00</Money></UnitPrice>
+          <Description xml:lang="en-US">Heavy Duty Work Gloves</Description>
+          <UnitOfMeasure>PR</UnitOfMeasure>
+          <Classification domain="UNSPSC">46181500</Classification>
+        </ItemDetail>
+      </ItemIn>
+    </PunchOutOrderMessage>
+  </Message>
+</cXML>

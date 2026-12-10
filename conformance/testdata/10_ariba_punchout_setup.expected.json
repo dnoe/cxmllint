@@ -1,0 +1,11 @@
+{
+  "name": "10_ariba_punchout_setup",
+  "kind": "cxml",
+  "doc_type": "PunchOutSetupRequest",
+  "buyer_cookie": "334729384729-ARIBA",
+  "extrinsics": {
+    "CostCenter": "CC-900",
+    "UserEmail": "buyer@acme.example.com"
+  },
+  "round_trip": true
+}

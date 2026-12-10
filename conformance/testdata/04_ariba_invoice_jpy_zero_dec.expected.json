@@ -1,0 +1,15 @@
+{
+  "name": "04_ariba_invoice_jpy_zero_dec",
+  "kind": "cxml",
+  "doc_type": "InvoiceDetailRequest",
+  "invoice_id": "INV-JPY-04",
+  "order_id": "PO-JPY-1",
+  "currency": "JPY",
+  "minor_unit_scale": 0,
+  "reconciled": true,
+  "item_count": 1,
+  "subtotal_minor": 6250,
+  "tax_minor": 625,
+  "net_minor": 6875,
+  "round_trip": true
+}

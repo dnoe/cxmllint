@@ -1,0 +1,15 @@
+{
+  "name": "08_currency_mismatch",
+  "kind": "cxml",
+  "doc_type": "InvoiceDetailRequest",
+  "invoice_id": "INV-CUR-08",
+  "order_id": "PO-8",
+  "currency": "USD",
+  "minor_unit_scale": 2,
+  "reconciled": true,
+  "item_count": 1,
+  "diagnostic_codes": [
+    "ERR_CURRENCY_MISMATCH"
+  ],
+  "round_trip": false
+}

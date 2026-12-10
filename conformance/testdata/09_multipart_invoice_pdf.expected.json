@@ -1,0 +1,18 @@
+{
+  "name": "09_multipart_invoice_pdf",
+  "kind": "multipart",
+  "content_type": "multipart/related; boundary=\"CXMLBOUNDARY2026\"; type=\"text/xml\"; start=\"<root@cxml.org>\"",
+  "doc_type": "InvoiceDetailRequest",
+  "invoice_id": "INV-MIME-09",
+  "order_id": "PO-MIME-09",
+  "currency": "USD",
+  "minor_unit_scale": 2,
+  "reconciled": true,
+  "item_count": 1,
+  "subtotal_minor": 15000,
+  "tax_minor": 1200,
+  "net_minor": 16200,
+  "attachment_count": 1,
+  "attachment_sha256": "dce912008a24ce38afcdbc1db5bca3c38cf4cfa27b4bcae0f5618a6840d17ec2",
+  "round_trip": true
+}

@@ -1,0 +1,15 @@
+{
+  "name": "07_invalid_negative_qty",
+  "kind": "cxml",
+  "doc_type": "InvoiceDetailRequest",
+  "invoice_id": "INV-NEG-07",
+  "order_id": "PO-7",
+  "currency": "USD",
+  "minor_unit_scale": 2,
+  "reconciled": true,
+  "item_count": 1,
+  "diagnostic_codes": [
+    "ERR_NEGATIVE_QUANTITY"
+  ],
+  "round_trip": false
+}

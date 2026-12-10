@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/cXML.dtd">
+<cXML payloadID="po-cart-12@coupa" timestamp="2026-12-10T01:48:00Z" xml:lang="en-US">
+  <Header>
+    <From><Credential domain="DUNS"><Identity>555000111</Identity></Credential></From>
+    <To><Credential domain="DUNS"><Identity>999000222</Identity></Credential></To>
+    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>coupa-sec</SharedSecret></Credential></Sender>
+  </Header>
+  <Message deploymentMode="production">
+    <PunchOutOrderMessage>
+      <BuyerCookie>COUPA-SESSION-7788</BuyerCookie>
+      <PunchOutOrderMessageHeader operationAllowed="create">
+        <Total><Money currency="EUR">349.00</Money></Total>
+      </PunchOutOrderMessageHeader>
+      <ItemIn quantity="1">
+        <ItemID><SupplierPartID>CNC-PLATE-AL</SupplierPartID></ItemID>
+        <ItemDetail>
+          <UnitPrice><Money currency="EUR">349.00</Money></UnitPrice>
+          <Description xml:lang="en-US">Custom Anodized CNC Plate</Description>
+          <UnitOfMeasure>EA</UnitOfMeasure>
+          <Classification domain="UNSPSC">73152100</Classification>
+        </ItemDetail>
+      </ItemIn>
+    </PunchOutOrderMessage>
+  </Message>
+</cXML>

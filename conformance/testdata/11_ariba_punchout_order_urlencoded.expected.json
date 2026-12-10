@@ -1,0 +1,12 @@
+{
+  "name": "11_ariba_punchout_order_urlencoded",
+  "kind": "cxml",
+  "doc_type": "PunchOutOrderMessage",
+  "buyer_cookie": "334729384729-ARIBA",
+  "currency": "USD",
+  "minor_unit_scale": 2,
+  "reconciled": true,
+  "item_count": 2,
+  "total_minor": 21100,
+  "round_trip": true
+}

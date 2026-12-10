@@ -1,0 +1,286 @@
+package cxml
+
+import (
+	"fmt"
+	"strings"
+)
+
+// AuditOptions controls cXML auditing behavior.
+type AuditOptions struct {
+	Rounding RoundingMode
+}
+
+// Audit runs deterministic structural and exact int64 mathematical verification on doc.
+func Audit(doc *Document, opts AuditOptions) []Diagnostic {
+	if doc == nil {
+		return nil
+	}
+	diags := append([]Diagnostic(nil), doc.Diagnostics...)
+
+	if strings.TrimSpace(doc.PayloadID) == "" {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_MISSING_PAYLOAD_ID",
+			Field:    "cXML.payloadID",
+			Message:  "cXML root element is missing required payloadID attribute.",
+		})
+	}
+	if strings.TrimSpace(doc.Timestamp) == "" {
+		diags = append(diags, Diagnostic{
+			Severity: "warning",
+			Code:     "WARN_MISSING_TIMESTAMP",
+			Field:    "cXML.timestamp",
+			Message:  "cXML root element is missing timestamp attribute.",
+		})
+	}
+
+	switch doc.DocType {
+	case DocPunchOutSetupRequest:
+		if doc.PunchOutSetup != nil {
+			if strings.TrimSpace(doc.PunchOutSetup.BuyerCookie) == "" {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_BUYER_COOKIE",
+					Field:    "PunchOutSetupRequest.BuyerCookie",
+					Message:  "PunchOutSetupRequest requires a non-empty BuyerCookie.",
+				})
+			}
+			if strings.TrimSpace(doc.PunchOutSetup.BrowserFormPostURL) == "" {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_RETURN_URL",
+					Field:    "PunchOutSetupRequest.BrowserFormPost.URL",
+					Message:  "PunchOutSetupRequest requires BrowserFormPost/URL for cart return.",
+				})
+			}
+		}
+
+	case DocPunchOutOrderMessage:
+		if po := doc.PunchOutOrder; po != nil {
+			if strings.TrimSpace(po.BuyerCookie) == "" {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_BUYER_COOKIE",
+					Field:    "PunchOutOrderMessage.BuyerCookie",
+					Message:  "PunchOutOrderMessage requires a non-empty BuyerCookie.",
+				})
+			}
+			for _, it := range po.Items {
+				if it.Currency != "" && it.Currency != po.Currency {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_CURRENCY_MISMATCH",
+						Line:     it.LineNumber,
+						Field:    "ItemIn.ItemDetail.UnitPrice.Money.currency",
+						Message:  fmt.Sprintf("Line %d currency %s does not match header currency %s.", it.LineNumber, it.Currency, po.Currency),
+					})
+				}
+				if it.QuantityE4 <= 0 {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_NEGATIVE_QUANTITY",
+						Line:     it.LineNumber,
+						Field:    "ItemIn.quantity",
+						Message:  fmt.Sprintf("Line %d quantity %s must be positive.", it.LineNumber, it.Quantity),
+					})
+				}
+			}
+			if !po.Reconciled {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_SUMMARY_NET_MISMATCH",
+					Field:    "PunchOutOrderMessageHeader.Total",
+					Message: fmt.Sprintf(
+						"Reported PunchOut total %s (%s) differs from computed line sum %s.",
+						po.ReportedTotal, po.Currency, po.ComputedTotal,
+					),
+				})
+			}
+		}
+
+	case DocOrderRequest:
+		if ord := doc.Order; ord != nil {
+			if strings.TrimSpace(ord.OrderID) == "" {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_ORDER_ID",
+					Field:    "OrderRequestHeader.orderID",
+					Message:  "OrderRequestHeader requires a non-empty orderID attribute.",
+				})
+			}
+			for _, it := range ord.Items {
+				if it.Currency != "" && it.Currency != ord.Currency {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_CURRENCY_MISMATCH",
+						Line:     it.LineNumber,
+						Field:    "ItemOut.ItemDetail.UnitPrice.Money.currency",
+						Message:  fmt.Sprintf("Line %d currency %s does not match OrderRequest currency %s.", it.LineNumber, it.Currency, ord.Currency),
+					})
+				}
+				if it.QuantityE4 < 0 {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_NEGATIVE_QUANTITY",
+						Line:     it.LineNumber,
+						Field:    "ItemOut.quantity",
+						Message:  fmt.Sprintf("Order line %d has negative quantity %s.", it.LineNumber, it.Quantity),
+					})
+				}
+			}
+			if !ord.Reconciled {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_SUMMARY_NET_MISMATCH",
+					Field:    "OrderRequestHeader.Total",
+					Message: fmt.Sprintf(
+						"Reported OrderRequest total %s (%s) differs from computed subtotal %s + shipping %s + tax %s = %s.",
+						ord.ReportedTotal, ord.Currency, ord.ComputedSub, ord.Shipping, ord.Tax, ord.ComputedTotal,
+					),
+				})
+			}
+		}
+
+	case DocInvoiceDetailRequest:
+		if inv := doc.Invoice; inv != nil {
+			isCredit := strings.EqualFold(inv.Purpose, "creditMemo")
+			if strings.TrimSpace(inv.InvoiceID) == "" {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_INVOICE_ID",
+					Field:    "InvoiceDetailRequestHeader.invoiceID",
+					Message:  "InvoiceDetailRequestHeader requires a non-empty invoiceID attribute.",
+				})
+			}
+			for _, it := range inv.Items {
+				if it.Currency != "" && it.Currency != inv.Currency {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_CURRENCY_MISMATCH",
+						Line:     it.InvoiceLineNumber,
+						Field:    "InvoiceDetailItem.UnitPrice.Money.currency",
+						Message:  fmt.Sprintf("Invoice line %d currency %s does not match summary currency %s.", it.InvoiceLineNumber, it.Currency, inv.Currency),
+					})
+				}
+				if !isCredit && it.QuantityE4 < 0 {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_NEGATIVE_QUANTITY",
+						Line:     it.InvoiceLineNumber,
+						Field:    "InvoiceDetailItem.quantity",
+						Message:  fmt.Sprintf("Standard invoice line %d cannot have negative quantity %s (use purpose=\"creditMemo\").", it.InvoiceLineNumber, it.Quantity),
+					})
+				}
+				if it.ReportedSubtotalMinor != it.ComputedSubtotalMinor {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_LINE_MATH_MISMATCH",
+						Line:     it.InvoiceLineNumber,
+						Field:    "InvoiceDetailItem.SubtotalAmount",
+						Message: fmt.Sprintf(
+							"Line %d reported subtotal %s (%s) differs from qty %s * unit_price %s = %s.",
+							it.InvoiceLineNumber,
+							FormatMinor(it.ReportedSubtotalMinor, it.Currency),
+							it.Currency,
+							it.Quantity,
+							it.UnitPrice,
+							FormatMinor(it.ComputedSubtotalMinor, it.Currency),
+						),
+					})
+				}
+				if it.HasGross {
+					expectedGross := it.ReportedSubtotalMinor + it.TaxMinor
+					if it.ReportedGrossMinor != expectedGross {
+						diags = append(diags, Diagnostic{
+							Severity: "error",
+							Code:     "ERR_LINE_MATH_MISMATCH",
+							Line:     it.InvoiceLineNumber,
+							Field:    "InvoiceDetailItem.GrossAmount",
+							Message: fmt.Sprintf(
+								"Line %d reported gross %s differs from subtotal + tax (%s).",
+								it.InvoiceLineNumber,
+								FormatMinor(it.ReportedGrossMinor, it.Currency),
+								FormatMinor(expectedGross, it.Currency),
+							),
+						})
+					}
+				}
+				if it.HasNet {
+					expectedNet := it.ReportedSubtotalMinor + it.TaxMinor
+					if it.ReportedNetMinor != expectedNet {
+						diags = append(diags, Diagnostic{
+							Severity: "error",
+							Code:     "ERR_LINE_MATH_MISMATCH",
+							Line:     it.InvoiceLineNumber,
+							Field:    "InvoiceDetailItem.NetAmount",
+							Message: fmt.Sprintf(
+								"Line %d reported net %s differs from subtotal + tax (%s).",
+								it.InvoiceLineNumber,
+								FormatMinor(it.ReportedNetMinor, it.Currency),
+								FormatMinor(expectedNet, it.Currency),
+							),
+						})
+					}
+				}
+			}
+
+			sum := &inv.Summary
+			reconciled := true
+			if sum.ReportedSubtotalMinor != sum.ComputedSubtotalMinor {
+				reconciled = false
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_SUMMARY_SUBTOTAL_MISMATCH",
+					Field:    "InvoiceDetailSummary.SubtotalAmount",
+					Message: fmt.Sprintf(
+						"Summary SubtotalAmount %s differs from sum of line subtotals %s.",
+						FormatMinor(sum.ReportedSubtotalMinor, sum.Currency),
+						FormatMinor(sum.ComputedSubtotalMinor, sum.Currency),
+					),
+				})
+			}
+			if sum.HasGross && sum.ReportedGrossMinor != sum.ComputedGrossMinor {
+				reconciled = false
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_SUMMARY_NET_MISMATCH",
+					Field:    "InvoiceDetailSummary.GrossAmount",
+					Message: fmt.Sprintf(
+						"Summary GrossAmount %s differs from computed gross %s.",
+						FormatMinor(sum.ReportedGrossMinor, sum.Currency),
+						FormatMinor(sum.ComputedGrossMinor, sum.Currency),
+					),
+				})
+			}
+			if sum.HasNet && sum.ReportedNetMinor != sum.ComputedNetMinor {
+				reconciled = false
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_SUMMARY_NET_MISMATCH",
+					Field:    "InvoiceDetailSummary.NetAmount",
+					Message: fmt.Sprintf(
+						"Summary NetAmount %s differs from computed net %s.",
+						FormatMinor(sum.ReportedNetMinor, sum.Currency),
+						FormatMinor(sum.ComputedNetMinor, sum.Currency),
+					),
+				})
+			}
+			if sum.HasDue && sum.ReportedDueMinor != sum.ComputedDueMinor {
+				reconciled = false
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_SUMMARY_DUE_MISMATCH",
+					Field:    "InvoiceDetailSummary.DueAmount",
+					Message: fmt.Sprintf(
+						"Summary DueAmount %s differs from computed due %s.",
+						FormatMinor(sum.ReportedDueMinor, sum.Currency),
+						FormatMinor(sum.ComputedDueMinor, sum.Currency),
+					),
+				})
+			}
+			sum.Reconciled = reconciled
+		}
+	}
+
+	return diags
+}

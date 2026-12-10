@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/cXML.dtd">
+<cXML payloadID="po-setup-10@ariba" timestamp="2026-12-10T01:45:00Z" xml:lang="en-US">
+  <Header>
+    <From><Credential domain="NetworkId"><Identity>AN01000001234</Identity></Credential></From>
+    <To><Credential domain="NetworkId"><Identity>AN01000009999</Identity></Credential></To>
+    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>punch-secret-10</SharedSecret></Credential><UserAgent>Ariba Buyer</UserAgent></Sender>
+  </Header>
+  <Request deploymentMode="test">
+    <PunchOutSetupRequest operation="create">
+      <BuyerCookie>334729384729-ARIBA</BuyerCookie>
+      <Extrinsic name="CostCenter">CC-900</Extrinsic>
+      <Extrinsic name="UserEmail">buyer@acme.example.com</Extrinsic>
+      <BrowserFormPost><URL>https://service.ariba.com/Buyer/punchout/return</URL></BrowserFormPost>
+      <Contact role="endUser">
+        <Name xml:lang="en-US">Sam Buyer</Name>
+        <Email>buyer@acme.example.com</Email>
+      </Contact>
+    </PunchOutSetupRequest>
+  </Request>
+</cXML>

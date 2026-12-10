@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/InvoiceDetail.dtd">
+<cXML payloadID="inv-jpy-04" timestamp="2026-12-10T01:20:00Z" xml:lang="ja-JP">
+  <Header>
+    <From><Credential domain="NetworkId"><Identity>AN01000001234</Identity></Credential></From>
+    <To><Credential domain="NetworkId"><Identity>AN01000009999</Identity></Credential></To>
+    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>jpy-sec</SharedSecret></Credential></Sender>
+  </Header>
+  <Request deploymentMode="production">
+    <InvoiceDetailRequest>
+      <InvoiceDetailRequestHeader invoiceID="INV-JPY-04" purpose="standard" operation="new" invoiceDate="2026-12-10">
+        <InvoiceDetailHeaderIndicator/>
+        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+      </InvoiceDetailRequestHeader>
+      <InvoiceDetailOrder>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-JPY-1"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailItem invoiceLineNumber="1" quantity="5">
+          <UnitOfMeasure>EA</UnitOfMeasure>
+          <UnitPrice><Money currency="JPY">1250</Money></UnitPrice>
+          <InvoiceDetailItemReference lineNumber="1"><ItemID><SupplierPartID>JP-PART-1</SupplierPartID></ItemID><Description xml:lang="en">Precision Sensor</Description></InvoiceDetailItemReference>
+          <SubtotalAmount><Money currency="JPY">6250</Money></SubtotalAmount>
+        </InvoiceDetailItem>
+      </InvoiceDetailOrder>
+      <InvoiceDetailSummary>
+        <SubtotalAmount><Money currency="JPY">6250</Money></SubtotalAmount>
+        <Tax><Money currency="JPY">625</Money></Tax>
+        <NetAmount><Money currency="JPY">6875</Money></NetAmount>
+      </InvoiceDetailSummary>
+    </InvoiceDetailRequest>
+  </Request>
+</cXML>

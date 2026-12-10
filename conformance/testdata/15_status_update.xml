@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/cXML.dtd">
+<cXML payloadID="status-15@ariba" timestamp="2026-12-10T01:55:00Z" xml:lang="en-US">
+  <Header>
+    <From><Credential domain="NetworkId"><Identity>AN01000001234</Identity></Credential></From>
+    <To><Credential domain="NetworkId"><Identity>AN01000009999</Identity></Credential></To>
+    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>sec</SharedSecret></Credential></Sender>
+  </Header>
+  <Request deploymentMode="production">
+    <StatusUpdateRequest>
+      <DocumentReference payloadID="inv-coupa-02@supplier.example.com"/>
+      <Status code="200" text="Approved">Invoice approved by Accounts Payable</Status>
+    </StatusUpdateRequest>
+  </Request>
+</cXML>

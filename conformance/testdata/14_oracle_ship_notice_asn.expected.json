@@ -1,0 +1,9 @@
+{
+  "name": "14_oracle_ship_notice_asn",
+  "kind": "cxml",
+  "doc_type": "ShipNoticeRequest",
+  "shipment_id": "ASN-2026-14",
+  "order_id": "PO-2026-8801",
+  "item_count": 1,
+  "round_trip": true
+}

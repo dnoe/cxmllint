@@ -1,0 +1,6 @@
+{
+  "name": "22_deep_nesting_bomb",
+  "kind": "security_error",
+  "expected_error": "ERR_XML_DEPTH_EXCEEDED",
+  "round_trip": false
+}

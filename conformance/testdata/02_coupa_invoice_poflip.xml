@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/InvoiceDetail.dtd">
+<cXML payloadID="inv-coupa-02@supplier.example.com" timestamp="2026-12-10T01:10:00Z" xml:lang="en-US">
+  <Header>
+    <From><Credential domain="DUNS"><Identity>555000111</Identity></Credential></From>
+    <To><Credential domain="DUNS"><Identity>999000222</Identity></Credential></To>
+    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>coupa-secret-2</SharedSecret></Credential><UserAgent>Coupa Supplier Portal</UserAgent></Sender>
+  </Header>
+  <Request deploymentMode="production">
+    <InvoiceDetailRequest>
+      <InvoiceDetailRequestHeader invoiceID="INV-2026-9002" purpose="standard" operation="new" invoiceDate="2026-12-10T01:10:00Z">
+        <InvoiceDetailHeaderIndicator/>
+        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+        <PaymentTerm payInNumberOfDays="30"/>
+        <Extrinsic name="PaymentTermsCode">NET30</Extrinsic>
+      </InvoiceDetailRequestHeader>
+      <InvoiceDetailOrder>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-2026-8801" orderDate="2026-12-10"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailItem invoiceLineNumber="1" quantity="4">
+          <UnitOfMeasure>EA</UnitOfMeasure>
+          <UnitPrice><Money currency="USD">25.00</Money></UnitPrice>
+          <InvoiceDetailItemReference lineNumber="1"><ItemID><SupplierPartID>VALVE-200</SupplierPartID></ItemID><Description xml:lang="en-US">Brass Check Valve</Description></InvoiceDetailItemReference>
+          <SubtotalAmount><Money currency="USD">100.00</Money></SubtotalAmount>
+        </InvoiceDetailItem>
+      </InvoiceDetailOrder>
+      <InvoiceDetailSummary>
+        <SubtotalAmount><Money currency="USD">100.00</Money></SubtotalAmount>
+        <Tax>
+          <Money currency="USD">8.25</Money>
+          <Description xml:lang="en-US">Sales Tax</Description>
+          <TaxDetail category="sales" percentageRate="8.25">
+            <TaxableAmount><Money currency="USD">100.00</Money></TaxableAmount>
+            <TaxAmount><Money currency="USD">8.25</Money></TaxAmount>
+          </TaxDetail>
+        </Tax>
+        <ShippingAmount><Money currency="USD">15.00</Money></ShippingAmount>
+        <InvoiceDetailDiscount><Money currency="USD">5.00</Money></InvoiceDetailDiscount>
+        <GrossAmount><Money currency="USD">123.25</Money></GrossAmount>
+        <NetAmount><Money currency="USD">118.25</Money></NetAmount>
+        <DueAmount><Money currency="USD">118.25</Money></DueAmount>
+      </InvoiceDetailSummary>
+    </InvoiceDetailRequest>
+  </Request>
+</cXML>

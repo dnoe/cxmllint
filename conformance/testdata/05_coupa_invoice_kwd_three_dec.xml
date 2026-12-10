@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/InvoiceDetail.dtd">
+<cXML payloadID="inv-kwd-05" timestamp="2026-12-10T01:25:00Z" xml:lang="en-US">
+  <Header>
+    <From><Credential domain="DUNS"><Identity>111222333</Identity></Credential></From>
+    <To><Credential domain="DUNS"><Identity>444555666</Identity></Credential></To>
+    <Sender><Credential domain="DUNS"><Identity>111222333</Identity><SharedSecret>kwd-sec</SharedSecret></Credential></Sender>
+  </Header>
+  <Request deploymentMode="production">
+    <InvoiceDetailRequest>
+      <InvoiceDetailRequestHeader invoiceID="INV-KWD-05" purpose="standard" operation="new" invoiceDate="2026-12-10">
+        <InvoiceDetailHeaderIndicator/>
+        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+      </InvoiceDetailRequestHeader>
+      <InvoiceDetailOrder>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-KWD-5"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailItem invoiceLineNumber="1" quantity="2">
+          <UnitOfMeasure>EA</UnitOfMeasure>
+          <UnitPrice><Money currency="KWD">12.345</Money></UnitPrice>
+          <InvoiceDetailItemReference lineNumber="1"><ItemID><SupplierPartID>KW-1</SupplierPartID></ItemID><Description xml:lang="en">Filter Module</Description></InvoiceDetailItemReference>
+          <SubtotalAmount><Money currency="KWD">24.690</Money></SubtotalAmount>
+        </InvoiceDetailItem>
+      </InvoiceDetailOrder>
+      <InvoiceDetailSummary>
+        <SubtotalAmount><Money currency="KWD">24.690</Money></SubtotalAmount>
+        <Tax><Money currency="KWD">0.000</Money></Tax>
+        <NetAmount><Money currency="KWD">24.690</Money></NetAmount>
+      </InvoiceDetailSummary>
+    </InvoiceDetailRequest>
+  </Request>
+</cXML>

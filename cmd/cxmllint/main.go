@@ -1,0 +1,431 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/dnoe/cxmllint/conformance"
+	"github.com/dnoe/cxmllint/pkg/cxml"
+	"github.com/dnoe/cxmllint/pkg/dict"
+	"github.com/dnoe/cxmllint/pkg/oci"
+	"github.com/dnoe/cxmllint/pkg/redact"
+)
+
+var (
+	version = "0.1.0"
+	commit  = "dev"
+)
+
+const defaultAPIEndpoint = "https://api.cxmlhook.dev"
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, &http.Client{Timeout: 30 * time.Second}))
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClient *http.Client) int {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 30 * time.Second}
+	}
+	if len(args) == 0 {
+		printUsage(stderr)
+		return 2
+	}
+	switch args[0] {
+	case "-v", "--version", "version":
+		fmt.Fprintf(stdout, "cxmllint %s (%s)\n", version, commit)
+		return 0
+	case "-h", "--help", "help":
+		printUsage(stdout)
+		return 0
+	case "check":
+		return cmdCheck(args[1:], stdin, stdout, stderr)
+	case "explain":
+		return cmdExplain(args[1:], stdout, stderr)
+	case "redact":
+		return cmdRedact(args[1:], stdin, stdout, stderr)
+	case "sim":
+		return cmdSim(args[1:], stdout, stderr, httpClient)
+	case "parse":
+		return cmdParseAPI(args[1:], stdin, stdout, stderr, httpClient)
+	case "generate":
+		return cmdGenerateAPI(args[1:], stdin, stdout, stderr, httpClient)
+	case "mcp":
+		return cmdMCP(stdin, stdout)
+	default:
+		fmt.Fprintf(stderr, "cxmllint: unknown command %q\n", args[0])
+		printUsage(stderr)
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, `cxmllint — Zero-dependency cXML 1.2 & SAP OCI validator, procurement dictionary, secret redactor, virtual buyer & MCP server
+
+Usage:
+  cxmllint check [--json] [--rounding half_up|half_even] [--content-type CT] [file]
+  cxmllint explain [--json] <query>
+  cxmllint redact [--salt STR] [-o out] [file]
+  cxmllint sim --url URL --secret SECRET [--buyer ID] [--supplier ID] [--return-url URL] [--json]
+  cxmllint parse --api [--profile NAME] [--endpoint URL] [--spend-cap USD] [file]
+  cxmllint generate --api [--profile NAME] [--endpoint URL] [--spend-cap USD] [file.json]
+  cxmllint mcp
+  cxmllint version
+
+Exit codes:
+  0  Valid / success
+  1  Structural, exact int64 math, currency, or XML DTD/XXE security error
+  2  CLI usage or I/O error
+  3  API spend cap reached (429) or invalid/missing API key (401)`)
+}
+
+func readInput(args []string, stdin io.Reader) ([]byte, error) {
+	if len(args) == 0 || args[0] == "-" {
+		return io.ReadAll(io.LimitReader(stdin, cxml.MaxTotalEnvelopeMi+1))
+	}
+	return os.ReadFile(args[0])
+}
+
+func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "emit JSON report")
+	rounding := fs.String("rounding", "half_up", "rounding mode (half_up|half_even)")
+	contentType := fs.String("content-type", "", "optional MIME Content-Type (e.g. multipart/related)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	raw, err := readInput(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "cxmllint check: %v\n", err)
+		return 2
+	}
+
+	opts := cxml.ParseOptions{Rounding: cxml.ParseRoundingMode(*rounding)}
+	var doc *cxml.Document
+	if *contentType != "" {
+		doc, err = cxml.ParseEnvelope(*contentType, raw, opts)
+	} else {
+		doc, err = cxml.Parse(raw, opts)
+	}
+	if err != nil {
+		if *jsonOut {
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"valid": false, "error": err.Error()})
+		} else {
+			fmt.Fprintf(stderr, "ERROR: %v\n", err)
+		}
+		return 1
+	}
+
+	errCount := 0
+	for _, d := range doc.Diagnostics {
+		if d.Severity == "error" {
+			errCount++
+		}
+	}
+	if *jsonOut {
+		_ = json.NewEncoder(stdout).Encode(map[string]any{
+			"valid":    errCount == 0,
+			"document": doc,
+		})
+	} else {
+		fmt.Fprintf(stdout, "%s payloadID=%s valid=%v diagnostics=%d\n", doc.DocType, doc.PayloadID, errCount == 0, len(doc.Diagnostics))
+		for _, d := range doc.Diagnostics {
+			fmt.Fprintf(stdout, "  [%s] %s (line %d): %s\n", strings.ToUpper(d.Severity), d.Code, d.Line, d.Message)
+		}
+	}
+	if errCount > 0 {
+		return 1
+	}
+	return 0
+}
+
+func cmdExplain(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	jsonOut := fs.Bool("json", false, "emit JSON output")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() == 0 {
+		fmt.Fprintln(stderr, "cxmllint explain: missing query (status code, UOM, UNSPSC, or extrinsic)")
+		return 2
+	}
+	q := strings.Join(fs.Args(), " ")
+	matches := dict.Explain(q)
+	if *jsonOut {
+		_ = json.NewEncoder(stdout).Encode(map[string]any{"query": q, "matches": matches})
+	} else {
+		if len(matches) == 0 {
+			fmt.Fprintf(stdout, "No cXML dictionary matches for %q\n", q)
+			return 1
+		}
+		for _, m := range matches {
+			fmt.Fprintf(stdout, "[%s] %s — %s: %s\n", m.Kind, m.Code, m.Name, m.Description)
+		}
+	}
+	if len(matches) == 0 {
+		return 1
+	}
+	return 0
+}
+
+func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("redact", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	salt := fs.String("salt", "cxmllint", "deterministic pseudonymization salt")
+	outPath := fs.String("o", "", "output file path")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	raw, err := readInput(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "cxmllint redact: %v\n", err)
+		return 2
+	}
+	redacted, _, err := redact.Redact(raw, *salt)
+	if err != nil {
+		fmt.Fprintf(stderr, "cxmllint redact: %v\n", err)
+		return 1
+	}
+	if *outPath == "" || *outPath == "-" {
+		_, _ = stdout.Write(redacted)
+		return 0
+	}
+	if err := os.WriteFile(*outPath, redacted, 0o644); err != nil {
+		fmt.Fprintf(stderr, "cxmllint redact: %v\n", err)
+		return 2
+	}
+	return 0
+}
+
+func cmdSim(args []string, stdout, stderr io.Writer, httpClient *http.Client) int {
+	fs := flag.NewFlagSet("sim", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	targetURL := fs.String("url", "", "target cXML inbound receiver URL")
+	secret := fs.String("secret", "", "SharedSecret for Sender Credential")
+	buyerID := fs.String("buyer", "AN01000001234", "buyer NetworkId/DUNS")
+	supplierID := fs.String("supplier", "AN01000009999", "supplier NetworkId/DUNS")
+	returnURL := fs.String("return-url", "https://buyer.example.com/punchout/return", "BrowserFormPost URL")
+	jsonOut := fs.Bool("json", false, "emit JSON result")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if strings.TrimSpace(*targetURL) == "" {
+		fmt.Fprintln(stderr, "cxmllint sim: --url is required")
+		return 2
+	}
+	res, err := conformance.RunBuyerSimulation(conformance.SimConfig{
+		TargetURL:    *targetURL,
+		SharedSecret: *secret,
+		BuyerID:      *buyerID,
+		SupplierID:   *supplierID,
+		ReturnURL:    *returnURL,
+		HTTPClient:   httpClient,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "cxmllint sim FAILED: %v\n", err)
+		return 1
+	}
+	if *jsonOut {
+		_ = json.NewEncoder(stdout).Encode(res)
+	} else {
+		fmt.Fprintf(stdout, "SIM OK: Profile=%d PunchOutSetup=%d StartURL=%s Order=%d\n",
+			res.ProfileStatus, res.PunchOutSetupStatus, res.StartURL, res.OrderStatus)
+	}
+	return 0
+}
+
+func cmdParseAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClient *http.Client) int {
+	return callRemoteAPI("/v1/parse", args, stdin, stdout, stderr, httpClient)
+}
+
+func cmdGenerateAPI(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClient *http.Client) int {
+	return callRemoteAPI("/v1/generate", args, stdin, stdout, stderr, httpClient)
+}
+
+func callRemoteAPI(path string, args []string, stdin io.Reader, stdout, stderr io.Writer, httpClient *http.Client) int {
+	fs := flag.NewFlagSet("api", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	useAPI := fs.Bool("api", false, "send request to cxmlhook API")
+	profile := fs.String("profile", "standard", "buyer profile (standard|ariba|coupa|jaggaer|oracle|oci5)")
+	endpoint := fs.String("endpoint", envOrDefault("CXMLHOOK_API_URL", defaultAPIEndpoint), "API base URL")
+	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if !*useAPI {
+		fmt.Fprintln(stderr, "cxmllint: --api flag is required for hosted parse/generate")
+		return 2
+	}
+	apiKey := strings.TrimSpace(os.Getenv("CXMLHOOK_API_KEY"))
+	if apiKey == "" {
+		fmt.Fprintln(stderr, "cxmllint: CXMLHOOK_API_KEY environment variable is required")
+		return 3
+	}
+	raw, err := readInput(fs.Args(), stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "cxmllint: %v\n", err)
+		return 2
+	}
+	u := strings.TrimRight(*endpoint, "/") + path + "?profile=" + url.QueryEscape(*profile)
+	req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(raw))
+	if err != nil {
+		fmt.Fprintf(stderr, "cxmllint: %v\n", err)
+		return 2
+	}
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+	if path == "/v1/generate" {
+		req.Header.Set("Content-Type", "application/json")
+	} else {
+		req.Header.Set("Content-Type", "text/xml; charset=utf-8")
+	}
+	if *spendCap != "" {
+		req.Header.Set("X-Spend-Cap-USD", *spendCap)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		fmt.Fprintf(stderr, "cxmllint: %v\n", err)
+		return 2
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 10<<20))
+	_, _ = stdout.Write(body)
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusPaymentRequired || resp.StatusCode == http.StatusTooManyRequests {
+		return 3
+	}
+	if resp.StatusCode >= 400 {
+		return 1
+	}
+	return 0
+}
+
+// --- JSON-RPC 2.0 Stdio MCP Server ---
+
+type mcpReq struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+func cmdMCP(stdin io.Reader, stdout io.Writer) int {
+	scanner := bufio.NewScanner(stdin)
+	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
+	enc := json.NewEncoder(stdout)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var req mcpReq
+		if err := json.Unmarshal(line, &req); err != nil {
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
+			continue
+		}
+		if len(req.ID) == 0 || string(req.ID) == "null" {
+			continue
+		}
+		switch req.Method {
+		case "initialize":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"protocolVersion": "2024-11-05",
+					"serverInfo":      map[string]any{"name": "cxmllint", "version": version},
+					"capabilities":    map[string]any{"tools": map[string]any{}},
+				},
+			})
+		case "tools/list":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      req.ID,
+				"result": map[string]any{
+					"tools": []map[string]any{
+						{"name": "cxml_check", "description": "Validate cXML 1.2 document structure, XXE/DTD safety, and exact int64 math"},
+						{"name": "cxml_explain", "description": "Look up cXML status codes, UN/CEFACT/ANSI UOMs, UNSPSC codes, or extrinsics"},
+						{"name": "cxml_redact", "description": "Scrub SharedSecrets, Identities, and PII while preserving exact cXML math"},
+						{"name": "oci_check", "description": "Validate SAP OCI 4.0/5.0 NEW_ITEM form fields"},
+					},
+				},
+			})
+		case "tools/call":
+			res := handleMCPToolCall(req.Params)
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+		default:
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
+		}
+	}
+	return 0
+}
+
+func handleMCPToolCall(params json.RawMessage) map[string]any {
+	var call struct {
+		Name      string         `json:"name"`
+		Arguments map[string]any `json:"arguments"`
+	}
+	_ = json.Unmarshal(params, &call)
+	strArg := func(k string) string {
+		if v, ok := call.Arguments[k].(string); ok {
+			return v
+		}
+		return ""
+	}
+	var payload any
+	switch call.Name {
+	case "cxml_check":
+		doc, err := cxml.Parse([]byte(strArg("xml")), cxml.ParseOptions{Rounding: cxml.ParseRoundingMode(strArg("rounding"))})
+		if err != nil {
+			payload = map[string]any{"valid": false, "error": err.Error()}
+		} else {
+			payload = map[string]any{"valid": true, "document": doc}
+		}
+	case "cxml_explain":
+		payload = map[string]any{"matches": dict.Explain(strArg("query"))}
+	case "cxml_redact":
+		red, sum, err := redact.Redact([]byte(strArg("xml")), strArg("salt"))
+		if err != nil {
+			payload = map[string]any{"error": err.Error()}
+		} else {
+			payload = map[string]any{"xml": string(red), "summary": sum}
+		}
+	case "oci_check":
+		vals := url.Values{}
+		for _, line := range strings.Split(strArg("oci"), "\n") {
+			if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+				vals.Set(strings.TrimSpace(k), strings.TrimSpace(v))
+			}
+		}
+		items, err := oci.ParseCartForm(vals)
+		if err != nil {
+			payload = map[string]any{"valid": false, "error": err.Error()}
+		} else {
+			payload = map[string]any{"valid": true, "items": items}
+		}
+	default:
+		payload = map[string]any{"error": "unknown tool " + call.Name}
+	}
+	b, _ := json.MarshalIndent(payload, "", "  ")
+	return map[string]any{
+		"content": []map[string]any{{"type": "text", "text": string(b)}},
+	}
+}
+
+func envOrDefault(k, def string) string {
+	if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+		return v
+	}
+	return def
+}
+
+var _ = strconv.Itoa

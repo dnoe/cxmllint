@@ -1,0 +1,345 @@
+package cxml
+
+// DocType identifies the top-level cXML 1.2 payload kind.
+type DocType string
+
+const (
+	DocPunchOutSetupRequest  DocType = "PunchOutSetupRequest"
+	DocPunchOutSetupResponse DocType = "PunchOutSetupResponse"
+	DocPunchOutOrderMessage  DocType = "PunchOutOrderMessage"
+	DocOrderRequest          DocType = "OrderRequest"
+	DocConfirmationRequest   DocType = "ConfirmationRequest"
+	DocShipNoticeRequest     DocType = "ShipNoticeRequest"
+	DocInvoiceDetailRequest  DocType = "InvoiceDetailRequest"
+	DocStatusUpdateRequest   DocType = "StatusUpdateRequest"
+	DocProfileRequest        DocType = "ProfileRequest"
+	DocResponse              DocType = "Response"
+)
+
+// Credential identifies a trading partner in <Header>.
+type Credential struct {
+	Domain       string `json:"domain"`
+	Identity     string `json:"identity"`
+	SharedSecret string `json:"shared_secret,omitempty"`
+}
+
+// Header captures <cXML><Header> metadata.
+type Header struct {
+	FromCredentials   []Credential `json:"from_credentials,omitempty"`
+	ToCredentials     []Credential `json:"to_credentials,omitempty"`
+	SenderCredentials []Credential `json:"sender_credentials,omitempty"`
+	UserAgent         string       `json:"user_agent,omitempty"`
+}
+
+// Address represents a normalized cXML <Address> / <PostalAddress>.
+type Address struct {
+	AddressID string   `json:"address_id,omitempty"`
+	Name      string   `json:"name,omitempty"`
+	DeliverTo []string `json:"deliver_to,omitempty"`
+	Street    []string `json:"street,omitempty"`
+	City      string   `json:"city,omitempty"`
+	State     string   `json:"state,omitempty"`
+	Postal    string   `json:"postal_code,omitempty"`
+	Country   string   `json:"country,omitempty"`
+	Email     string   `json:"email,omitempty"`
+	Phone     string   `json:"phone,omitempty"`
+}
+
+// Contact represents a cXML <Contact> block.
+type Contact struct {
+	Role    string   `json:"role,omitempty"`
+	Name    string   `json:"name,omitempty"`
+	Email   string   `json:"email,omitempty"`
+	Phone   string   `json:"phone,omitempty"`
+	Address *Address `json:"address,omitempty"`
+}
+
+// TaxDetail captures <TaxDetail> metadata with integer percentage_rate_e4 (e.g. 8.25% -> 82500).
+type TaxDetail struct {
+	Category         string `json:"category,omitempty"`
+	Purpose          string `json:"purpose,omitempty"`
+	PercentageRateE4 int64  `json:"percentage_rate_e4,omitempty"`
+	PercentageRate   string `json:"percentage_rate,omitempty"`
+	TaxableMinor     int64  `json:"taxable_minor,omitempty"`
+	TaxAmountMinor   int64  `json:"tax_amount_minor"`
+	TaxAmount        string `json:"tax_amount"`
+	Currency         string `json:"currency,omitempty"`
+	Description      string `json:"description,omitempty"`
+}
+
+// PunchOutSetup describes <PunchOutSetupRequest>.
+type PunchOutSetup struct {
+	Operation          string            `json:"operation"`
+	BuyerCookie        string            `json:"buyer_cookie"`
+	BrowserFormPostURL string            `json:"browser_form_post_url,omitempty"`
+	SupplierSetupURL   string            `json:"supplier_setup_url,omitempty"`
+	Contacts           []Contact         `json:"contacts,omitempty"`
+	ShipTo             *Address          `json:"ship_to,omitempty"`
+	SelectedPartID     string            `json:"selected_part_id,omitempty"`
+	SelectedPartAuxID  string            `json:"selected_part_aux_id,omitempty"`
+	Extrinsics         map[string]string `json:"extrinsics,omitempty"`
+}
+
+// PunchOutOrderItem represents one <ItemIn> in a <PunchOutOrderMessage>.
+type PunchOutOrderItem struct {
+	LineNumber         int               `json:"line_number"`
+	QuantityE4         int64             `json:"quantity_e4"`
+	Quantity           string            `json:"quantity"`
+	UnitPriceE4        int64             `json:"unit_price_e4"`
+	UnitPrice          string            `json:"unit_price"`
+	ComputedLineMinor  int64             `json:"computed_line_minor"`
+	ComputedLine       string            `json:"computed_line"`
+	Currency           string            `json:"currency"`
+	SupplierPartID     string            `json:"supplier_part_id"`
+	SupplierPartAuxID  string            `json:"supplier_part_aux_id,omitempty"`
+	Description        string            `json:"description"`
+	UnitOfMeasure      string            `json:"unit_of_measure"`
+	UNSPSC             string            `json:"unspsc,omitempty"`
+	ClassificationDom  string            `json:"classification_domain,omitempty"`
+	ManufacturerPartID string            `json:"manufacturer_part_id,omitempty"`
+	ManufacturerName   string            `json:"manufacturer_name,omitempty"`
+	LeadTimeDays       int               `json:"lead_time_days,omitempty"`
+	Extrinsics         map[string]string `json:"extrinsics,omitempty"`
+}
+
+// PunchOutOrder describes <PunchOutOrderMessage>.
+type PunchOutOrder struct {
+	BuyerCookie      string              `json:"buyer_cookie"`
+	OperationAllowed string              `json:"operation_allowed,omitempty"`
+	Currency         string              `json:"currency"`
+	MinorUnitScale   int                 `json:"minor_unit_scale"`
+	ReportedTotalMin int64               `json:"reported_total_minor"`
+	ReportedTotal    string              `json:"reported_total"`
+	ComputedTotalMin int64               `json:"computed_total_minor"`
+	ComputedTotal    string              `json:"computed_total"`
+	Reconciled       bool                `json:"reconciled"`
+	Items            []PunchOutOrderItem `json:"items"`
+}
+
+// OrderItem represents an <ItemOut> inside an <OrderRequest>.
+type OrderItem struct {
+	LineNumber            int               `json:"line_number"`
+	QuantityE4            int64             `json:"quantity_e4"`
+	Quantity              string            `json:"quantity"`
+	UnitPriceE4           int64             `json:"unit_price_e4"`
+	UnitPrice             string            `json:"unit_price"`
+	ComputedLineMinor     int64             `json:"computed_line_minor"`
+	ComputedLine          string            `json:"computed_line"`
+	Currency              string            `json:"currency"`
+	RequestedDeliveryDate string            `json:"requested_delivery_date,omitempty"`
+	SupplierPartID        string            `json:"supplier_part_id"`
+	SupplierPartAuxID     string            `json:"supplier_part_aux_id,omitempty"`
+	Description           string            `json:"description"`
+	UnitOfMeasure         string            `json:"unit_of_measure"`
+	UNSPSC                string            `json:"unspsc,omitempty"`
+	ClassificationDom     string            `json:"classification_domain,omitempty"`
+	ManufacturerPartID    string            `json:"manufacturer_part_id,omitempty"`
+	ManufacturerName      string            `json:"manufacturer_name,omitempty"`
+	Comments              string            `json:"comments,omitempty"`
+	Extrinsics            map[string]string `json:"extrinsics,omitempty"`
+}
+
+// Order describes <OrderRequest>.
+type Order struct {
+	OrderID          string            `json:"order_id"`
+	OrderDate        string            `json:"order_date"`
+	Type             string            `json:"type,omitempty"`
+	OrderType        string            `json:"order_type,omitempty"`
+	Currency         string            `json:"currency"`
+	MinorUnitScale   int               `json:"minor_unit_scale"`
+	ReportedTotalMin int64             `json:"reported_total_minor"`
+	ReportedTotal    string            `json:"reported_total"`
+	ComputedSubMin   int64             `json:"computed_subtotal_minor"`
+	ComputedSub      string            `json:"computed_subtotal"`
+	ShippingMinor    int64             `json:"shipping_minor,omitempty"`
+	Shipping         string            `json:"shipping,omitempty"`
+	TaxMinor         int64             `json:"tax_minor,omitempty"`
+	Tax              string            `json:"tax,omitempty"`
+	ComputedTotalMin int64             `json:"computed_total_minor"`
+	ComputedTotal    string            `json:"computed_total"`
+	Reconciled       bool              `json:"reconciled"`
+	PaymentTermDays  int               `json:"payment_term_days,omitempty"`
+	BillTo           *Address          `json:"bill_to,omitempty"`
+	ShipTo           *Address          `json:"ship_to,omitempty"`
+	Contacts         []Contact         `json:"contacts,omitempty"`
+	Comments         string            `json:"comments,omitempty"`
+	Extrinsics       map[string]string `json:"extrinsics,omitempty"`
+	Items            []OrderItem       `json:"items"`
+}
+
+// ConfirmationItem describes a line in <ConfirmationRequest>.
+type ConfirmationItem struct {
+	LineNumber            int    `json:"line_number"`
+	QuantityE4            int64  `json:"quantity_e4"`
+	Quantity              string `json:"quantity"`
+	UnitOfMeasure         string `json:"unit_of_measure"`
+	StatusType            string `json:"status_type"`
+	StatusQuantityE4      int64  `json:"status_quantity_e4"`
+	StatusQuantity        string `json:"status_quantity"`
+	EstimatedDeliveryDate string `json:"estimated_delivery_date,omitempty"`
+	Comments              string `json:"comments,omitempty"`
+}
+
+// Confirmation describes <ConfirmationRequest>.
+type Confirmation struct {
+	ConfirmID  string             `json:"confirm_id"`
+	NoticeDate string             `json:"notice_date"`
+	Type       string             `json:"type"`
+	OrderID    string             `json:"order_id"`
+	OrderDate  string             `json:"order_date,omitempty"`
+	PayloadRef string             `json:"order_payload_id,omitempty"`
+	Comments   string             `json:"comments,omitempty"`
+	Extrinsics map[string]string  `json:"extrinsics,omitempty"`
+	Items      []ConfirmationItem `json:"items"`
+}
+
+// ShipNoticeItem describes one <ShipNoticeItem>.
+type ShipNoticeItem struct {
+	LineNumber    int    `json:"line_number"`
+	QuantityE4    int64  `json:"quantity_e4"`
+	Quantity      string `json:"quantity"`
+	UnitOfMeasure string `json:"unit_of_measure"`
+}
+
+// ShipNotice describes <ShipNoticeRequest>.
+type ShipNotice struct {
+	ShipmentID        string            `json:"shipment_id"`
+	NoticeDate        string            `json:"notice_date"`
+	DeliveryDate      string            `json:"delivery_date,omitempty"`
+	Operation         string            `json:"operation,omitempty"`
+	OrderID           string            `json:"order_id"`
+	OrderDate         string            `json:"order_date,omitempty"`
+	CarrierDomain     string            `json:"carrier_domain,omitempty"`
+	CarrierIdentifier string            `json:"carrier_identifier,omitempty"`
+	TrackingNumber    string            `json:"tracking_number,omitempty"`
+	Comments          string            `json:"comments,omitempty"`
+	Extrinsics        map[string]string `json:"extrinsics,omitempty"`
+	Items             []ShipNoticeItem  `json:"items"`
+}
+
+// InvoiceItem represents one <InvoiceDetailItem>.
+type InvoiceItem struct {
+	InvoiceLineNumber     int               `json:"invoice_line_number"`
+	ReferenceLineNumber   int               `json:"reference_line_number,omitempty"`
+	QuantityE4            int64             `json:"quantity_e4"`
+	Quantity              string            `json:"quantity"`
+	UnitOfMeasure         string            `json:"unit_of_measure"`
+	UnitPriceE4           int64             `json:"unit_price_e4"`
+	UnitPrice             string            `json:"unit_price"`
+	Currency              string            `json:"currency"`
+	SupplierPartID        string            `json:"supplier_part_id,omitempty"`
+	Description           string            `json:"description,omitempty"`
+	ReportedSubtotalMinor int64             `json:"reported_subtotal_minor"`
+	ComputedSubtotalMinor int64             `json:"computed_subtotal_minor"`
+	Subtotal              string            `json:"subtotal"`
+	HasTax                bool              `json:"has_tax,omitempty"`
+	TaxMinor              int64             `json:"tax_minor,omitempty"`
+	Tax                   string            `json:"tax,omitempty"`
+	TaxDetails            []TaxDetail       `json:"tax_details,omitempty"`
+	HasGross              bool              `json:"has_gross,omitempty"`
+	ReportedGrossMinor    int64             `json:"reported_gross_minor,omitempty"`
+	HasNet                bool              `json:"has_net,omitempty"`
+	ReportedNetMinor      int64             `json:"reported_net_minor,omitempty"`
+	Extrinsics            map[string]string `json:"extrinsics,omitempty"`
+}
+
+// InvoiceSummary captures <InvoiceDetailSummary> plus computed exact int64 totals.
+type InvoiceSummary struct {
+	Currency              string      `json:"currency"`
+	MinorUnitScale        int         `json:"minor_unit_scale"`
+	ReportedSubtotalMinor int64       `json:"reported_subtotal_minor"`
+	ComputedSubtotalMinor int64       `json:"computed_subtotal_minor"`
+	Subtotal              string      `json:"subtotal"`
+	TaxMinor              int64       `json:"tax_minor"`
+	Tax                   string      `json:"tax"`
+	TaxDetails            []TaxDetail `json:"tax_details,omitempty"`
+	ShippingMinor         int64       `json:"shipping_minor,omitempty"`
+	Shipping              string      `json:"shipping,omitempty"`
+	SpecialHandlingMinor  int64       `json:"special_handling_minor,omitempty"`
+	SpecialHandling       string      `json:"special_handling,omitempty"`
+	DiscountMinor         int64       `json:"discount_minor,omitempty"`
+	Discount              string      `json:"discount,omitempty"`
+	DepositMinor          int64       `json:"deposit_minor,omitempty"`
+	Deposit               string      `json:"deposit,omitempty"`
+	HasGross              bool        `json:"has_gross,omitempty"`
+	ReportedGrossMinor    int64       `json:"reported_gross_minor,omitempty"`
+	ComputedGrossMinor    int64       `json:"computed_gross_minor"`
+	Gross                 string      `json:"gross"`
+	HasNet                bool        `json:"has_net,omitempty"`
+	ReportedNetMinor      int64       `json:"reported_net_minor,omitempty"`
+	ComputedNetMinor      int64       `json:"computed_net_minor"`
+	Net                   string      `json:"net"`
+	HasDue                bool        `json:"has_due,omitempty"`
+	ReportedDueMinor      int64       `json:"reported_due_minor,omitempty"`
+	ComputedDueMinor      int64       `json:"computed_due_minor"`
+	Due                   string      `json:"due"`
+	Reconciled            bool        `json:"reconciled"`
+}
+
+// Invoice describes <InvoiceDetailRequest>.
+type Invoice struct {
+	InvoiceID        string            `json:"invoice_id"`
+	InvoiceDate      string            `json:"invoice_date"`
+	Purpose          string            `json:"purpose"`
+	Operation        string            `json:"operation"`
+	Currency         string            `json:"currency"`
+	OrderID          string            `json:"order_id,omitempty"`
+	OrderDate        string            `json:"order_date,omitempty"`
+	OrderPayloadRef  string            `json:"order_payload_id,omitempty"`
+	PaymentTermDays  int               `json:"payment_term_days,omitempty"`
+	IsTaxInLine      bool              `json:"is_tax_in_line,omitempty"`
+	IsShippingInLine bool              `json:"is_shipping_in_line,omitempty"`
+	Partners         []Contact         `json:"partners,omitempty"`
+	Comments         string            `json:"comments,omitempty"`
+	Extrinsics       map[string]string `json:"extrinsics,omitempty"`
+	Items            []InvoiceItem     `json:"items"`
+	Summary          InvoiceSummary    `json:"summary"`
+}
+
+// StatusUpdate describes <StatusUpdateRequest>.
+type StatusUpdate struct {
+	DocumentPayloadID string `json:"document_payload_id,omitempty"`
+	Code              int    `json:"code"`
+	Text              string `json:"text,omitempty"`
+	Message           string `json:"message,omitempty"`
+}
+
+// Response describes <Response>.
+type Response struct {
+	StatusCode  int    `json:"status_code"`
+	StatusText  string `json:"status_text"`
+	StatusBody  string `json:"status_body,omitempty"`
+	StartURL    string `json:"start_url,omitempty"`
+	EffectiveAt string `json:"effective_date,omitempty"`
+}
+
+// Diagnostic represents a structured error or warning emitted during parsing or auditing.
+type Diagnostic struct {
+	Severity string `json:"severity"`
+	Code     string `json:"code"`
+	Line     int    `json:"line,omitempty"`
+	Field    string `json:"field,omitempty"`
+	Message  string `json:"message"`
+}
+
+// Document is the complete parsed cXML 1.2 AST.
+type Document struct {
+	PayloadID      string            `json:"payload_id"`
+	Timestamp      string            `json:"timestamp"`
+	Lang           string            `json:"lang,omitempty"`
+	DTDVersion     string            `json:"dtd_version,omitempty"`
+	DeploymentMode string            `json:"deployment_mode,omitempty"`
+	DocType        DocType           `json:"doc_type"`
+	Header         Header            `json:"header"`
+	PunchOutSetup  *PunchOutSetup    `json:"punchout_setup,omitempty"`
+	PunchOutOrder  *PunchOutOrder    `json:"punchout_order,omitempty"`
+	Order          *Order            `json:"order,omitempty"`
+	Confirmation   *Confirmation     `json:"confirmation,omitempty"`
+	ShipNotice     *ShipNotice       `json:"ship_notice,omitempty"`
+	Invoice        *Invoice          `json:"invoice,omitempty"`
+	StatusUpdate   *StatusUpdate     `json:"status_update,omitempty"`
+	Response       *Response         `json:"response,omitempty"`
+	Attachments    []Attachment      `json:"attachments,omitempty"`
+	Diagnostics    []Diagnostic      `json:"diagnostics,omitempty"`
+	Extras         map[string]string `json:"-"`
+}

@@ -1,0 +1,7 @@
+{
+  "name": "18_sap_oci5_roundtrip",
+  "kind": "oci",
+  "oci_version": "5.0",
+  "item_count": 2,
+  "round_trip": true
+}

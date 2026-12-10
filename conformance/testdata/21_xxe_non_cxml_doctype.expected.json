@@ -1,0 +1,6 @@
+{
+  "name": "21_xxe_non_cxml_doctype",
+  "kind": "security_error",
+  "expected_error": "ERR_XML_DTD_PROHIBITED",
+  "round_trip": false
+}

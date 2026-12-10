@@ -1,0 +1,6 @@
+{
+  "name": "15_status_update",
+  "kind": "cxml",
+  "doc_type": "StatusUpdateRequest",
+  "round_trip": true
+}

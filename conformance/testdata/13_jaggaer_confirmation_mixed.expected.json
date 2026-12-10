@@ -1,0 +1,9 @@
+{
+  "name": "13_jaggaer_confirmation_mixed",
+  "kind": "cxml",
+  "doc_type": "ConfirmationRequest",
+  "confirm_id": "CONF-2026-13",
+  "order_id": "PO-2026-8801",
+  "item_count": 2,
+  "round_trip": true
+}

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/cXML.dtd" [
+  <!ELEMENT foo ANY>
+]>
+<cXML payloadID="xxe-20" timestamp="2026-12-10T01:58:00Z">
+  <Request><ProfileRequest/></Request>
+</cXML>

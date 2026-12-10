@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/InvoiceDetail.dtd">
+<cXML payloadID="cm-06" timestamp="2026-12-10T01:30:00Z" xml:lang="en-US">
+  <Header>
+    <From><Credential domain="NetworkId"><Identity>AN01000001234</Identity></Credential></From>
+    <To><Credential domain="NetworkId"><Identity>AN01000009999</Identity></Credential></To>
+    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>cm-sec</SharedSecret></Credential></Sender>
+  </Header>
+  <Request deploymentMode="production">
+    <InvoiceDetailRequest>
+      <InvoiceDetailRequestHeader invoiceID="CM-2026-06" purpose="creditMemo" operation="new" invoiceDate="2026-12-10">
+        <InvoiceDetailHeaderIndicator/>
+        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+      </InvoiceDetailRequestHeader>
+      <InvoiceDetailOrder>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-2026-8801"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailItem invoiceLineNumber="1" quantity="-2">
+          <UnitOfMeasure>EA</UnitOfMeasure>
+          <UnitPrice><Money currency="USD">25.00</Money></UnitPrice>
+          <InvoiceDetailItemReference lineNumber="1"><ItemID><SupplierPartID>VALVE-200</SupplierPartID></ItemID><Description xml:lang="en">Returned Valves Credit</Description></InvoiceDetailItemReference>
+          <SubtotalAmount><Money currency="USD">-50.00</Money></SubtotalAmount>
+        </InvoiceDetailItem>
+      </InvoiceDetailOrder>
+      <InvoiceDetailSummary>
+        <SubtotalAmount><Money currency="USD">-50.00</Money></SubtotalAmount>
+        <Tax><Money currency="USD">-4.00</Money></Tax>
+        <NetAmount><Money currency="USD">-54.00</Money></NetAmount>
+      </InvoiceDetailSummary>
+    </InvoiceDetailRequest>
+  </Request>
+</cXML>
