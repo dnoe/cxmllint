@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.dnoe/cxmllint",
+  "title": "cXMLLint (cXML 1.2 & SAP OCI)",
+  "description": "Zero-float cXML 1.2 & SAP OCI procurement validator, virtual buyer & MCP server.",
+  "version": "0.1.6",
+  "websiteUrl": "https://cxmlhook.dev",
+  "repository": {
+    "url": "https://github.com/dnoe/cxmllint",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/dnoe/cxmllint:0.1.6",
+      "runtimeHint": "docker",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
