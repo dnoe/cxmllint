@@ -38,6 +38,38 @@ cxmllint generate --api --profile ariba order.json
 cxmllint mcp
 ```
 
+## GitHub Action (Offline CI/CD)
+
+Validate cXML 1.2 invoices, purchase orders, ASNs, and PunchOut fixtures directly in GitHub Actions — **100% offline** inside the runner with **zero API keys** and **zero network egress** (payloads never leave your runner).
+
+```yaml
+name: Lint cXML
+on: [push, pull_request]
+
+jobs:
+  cxmllint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dnoe/cxmllint@v0
+        with:
+          files: |
+            fixtures/**/*.xml
+            testdata/coupa_invoice.xml
+          rounding: half_up
+```
+
+- **PR annotations & Job Summary:** Emits inline `::error` / `::warning` annotations (with XML line numbers when available) and publishes a Markdown results table to `$GITHUB_STEP_SUMMARY`.
+- **Outputs:** `checked` (total files linted) and `failed` (number of failing files).
+
+| Input | Required | Default | Description |
+| --- | --- | --- | --- |
+| `files` | Yes | — | Newline- or space-separated file paths, directories, or globs (`**` supported). |
+| `rounding` | No | `""` | Optional rounding mode passed to `--rounding` (`half_up` or `half_even`). |
+| `content-type` | No | `""` | Optional MIME Content-Type passed to `--content-type` (e.g. `multipart/related`). |
+| `extra-args` | No | `""` | Additional flags passed to `cxmllint check`. |
+| `version` | No | `latest` | Release tag (e.g. `v0.1.4`), `latest`, or `source` to build from source. |
+
 ## Features
 
 - **Zero External Dependencies (`CGO_ENABLED=0`):** Pure Go standard library.
@@ -60,11 +92,11 @@ cxmllint mcp
 - [Why Floating-Point Math Breaks cXML 3-Way Match Invoices](https://cxmlhook.dev/docs/floating-point-rounding-in-cxml-invoices)
 - [Complete cXML & SAP OCI Docs Index](https://cxmlhook.dev/docs) · [LLMs.txt](https://cxmlhook.dev/llms.txt)
 
-## Free Local CLI (`cxmllint`) vs. Hosted API (`cxmlhook.dev`)
+## Free Local CLI & GitHub Action (`cxmllint`) vs. Hosted API (`cxmlhook.dev`)
 
-| Capability | `cxmllint` (MIT CLI / MCP, `$0`) | `cxmlhook.dev` Hosted Gateway |
+| Capability | `cxmllint` (MIT CLI / GitHub Action / MCP, `$0`) | [`cxmlhook.dev`](https://cxmlhook.dev) Hosted Gateway |
 | --- | --- | --- |
-| Best for | Offline CI cXML/OCI validation, dictionary lookup, secret redaction, `cxmllint sim` buyer tests & `cxmllint mcp` | Production Ariba/Coupa/Jaggaer/Oracle/SAP OCI webhooks, Stripe PO-Flips & SMTP intake |
+| Best for | Offline CI/CD linting (`dnoe/cxmllint@v0`), dictionary lookup, secret redaction, `cxmllint sim` buyer tests & `cxmllint mcp` | Production Ariba/Coupa/Jaggaer/Oracle/SAP OCI webhooks, Stripe PO-Flips & SMTP intake |
 | Stateful Flows & Bridges | Local simulation & syntax checks only | Sealed AES-256-GCM PunchOut return tokens, Stripe `invoice.finalized` 3-way PO-Flip bridge, zero-disk `@in.cxmlhook.dev` SMTP webhooks |
 | Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (50 units/mo, 1 partner, 1 SMTP route); `$49/mo` (`$490/yr`) Metered Pro (1,000 incl); `$199/mo` (`$1,990/yr`) Platform/OEM (15,000 incl); `$0/yr` SaaS/OEM embedding |
 
@@ -76,3 +108,11 @@ go vet ./...
 go test -race -count=1 -v ./...
 go run ./cmd/cxmlconform
 ```
+
+## Composable Webhook Pipeline & Related Tools
+
+`cxmllint` and [`cxmlhook.dev`](https://cxmlhook.dev) are part of the [isomerica.net](https://isomerica.net) suite of single-purpose protocol and webhook tools:
+
+- **Webhook Pipeline Mix-ins:** [`sievehook.dev`](https://sievehook.dev) / [`sievelint`](https://github.com/dnoe/sievelint) (JSONPath filtering, deduplication & HMAC verification) · [`maphook.dev`](https://maphook.dev) / [`maplint`](https://github.com/dnoe/maplint) (deterministic JSON-to-JSON schema mapping) · [`spoolhook.dev`](https://spoolhook.dev) / [`spoolctl`](https://github.com/dnoe/spoolctl) (durable webhook buffering, retries & replay)
+- **EDI, Transport & Procurement:** [`x12hook.dev`](https://x12hook.dev) ([`x12lint`](https://github.com/dnoe/x12lint)) · [`edifacthook.dev`](https://edifacthook.dev) ([`edifactlint`](https://github.com/dnoe/edifactlint)) · [`as2hook.dev`](https://as2hook.dev) ([`as2send`](https://github.com/dnoe/as2send)) · [`zughook.dev`](https://zughook.dev)
+- **Logistics, Industrial & Finance:** [`cargohook.dev`](https://cargohook.dev) ([`cargolint`](https://github.com/dnoe/cargolint)) · [`gpshook.dev`](https://gpshook.dev) ([`gpslint`](https://github.com/dnoe/gpslint)) · [`ocpphook.dev`](https://ocpphook.dev) ([`ocpplint`](https://github.com/dnoe/ocpplint)) · [`ledeshook.dev`](https://ledeshook.dev) ([`ledeslint`](https://github.com/dnoe/ledeslint)) · [`xerhook.dev`](https://xerhook.dev) ([`xerlint`](https://github.com/dnoe/xerlint))
