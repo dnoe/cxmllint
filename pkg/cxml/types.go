@@ -1,5 +1,10 @@
 package cxml
 
+import (
+	"encoding/json"
+	"strings"
+)
+
 // DocType identifies the top-level cXML 1.2 payload kind.
 type DocType string
 
@@ -17,12 +22,65 @@ const (
 	DocUnsupported           DocType = "Unsupported"
 )
 
+// CredentialMac captures a cXML <CredentialMac> authentication element.
+// Value is accepted on JSON unmarshaling for outbound generation, but never emitted on JSON marshaling.
+type CredentialMac struct {
+	Type           string `json:"type,omitempty"`
+	Algorithm      string `json:"algorithm,omitempty"`
+	CreationDate   string `json:"creation_date,omitempty"`
+	ExpirationDate string `json:"expiration_date,omitempty"`
+	Value          string `json:"-"`
+}
+
+// UnmarshalJSON decodes CredentialMac metadata plus optional outbound mac value while keeping json.Marshal secret-free.
+func (m *CredentialMac) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Type           string `json:"type"`
+		Algorithm      string `json:"algorithm"`
+		CreationDate   string `json:"creation_date"`
+		ExpirationDate string `json:"expiration_date"`
+		Value          string `json:"value"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	m.Type = strings.TrimSpace(raw.Type)
+	m.Algorithm = strings.TrimSpace(raw.Algorithm)
+	m.CreationDate = strings.TrimSpace(raw.CreationDate)
+	m.ExpirationDate = strings.TrimSpace(raw.ExpirationDate)
+	m.Value = strings.TrimSpace(raw.Value)
+	return nil
+}
+
 // Credential identifies a trading partner in <Header>.
+// SharedSecret and CredentialMac are accepted on JSON unmarshaling for outbound generation,
+// but omitted on JSON marshaling so parsed inbound credentials are never leaked in responses.
 type Credential struct {
-	Domain       string `json:"domain"`
-	Type         string `json:"type,omitempty"`
-	Identity     string `json:"identity"`
-	SharedSecret string `json:"-"`
+	Domain        string         `json:"domain"`
+	Type          string         `json:"type,omitempty"`
+	Identity      string         `json:"identity"`
+	SharedSecret  string         `json:"-"`
+	CredentialMac *CredentialMac `json:"-"`
+}
+
+// UnmarshalJSON decodes Credential fields including optional outbound shared_secret / credential_mac.
+func (c *Credential) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Domain        string         `json:"domain"`
+		Type          string         `json:"type"`
+		Identity      string         `json:"identity"`
+		SharedSecret  string         `json:"shared_secret"`
+		CredentialMac *CredentialMac `json:"credential_mac"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	c.Domain = strings.TrimSpace(raw.Domain)
+	c.Type = strings.TrimSpace(raw.Type)
+	c.Identity = strings.TrimSpace(raw.Identity)
+	c.SharedSecret = strings.TrimSpace(raw.SharedSecret)
+	c.CredentialMac = raw.CredentialMac
+	return nil
 }
 
 // Header captures <cXML><Header> metadata.
@@ -93,9 +151,10 @@ type PunchOutOrderItem struct {
 	UnitPriceE8          int64             `json:"-"`
 	UnitPriceE4          int64             `json:"unit_price_e4"`
 	UnitPrice            string            `json:"unit_price"`
-	PriceBasisQuantityE4 int64             `json:"price_basis_quantity_e4,omitempty"`
-	PriceBasisQuantity   string            `json:"price_basis_quantity,omitempty"`
-	ConversionFactorE4   int64             `json:"conversion_factor_e4,omitempty"`
+	PriceBasisQuantityE4    int64             `json:"price_basis_quantity_e4,omitempty"`
+	PriceBasisQuantity      string            `json:"price_basis_quantity,omitempty"`
+	PriceBasisUnitOfMeasure string            `json:"price_basis_uom,omitempty"`
+	ConversionFactorE4      int64             `json:"conversion_factor_e4,omitempty"`
 	ComputedLineMinor    int64             `json:"computed_line_minor"`
 	ComputedLine         string            `json:"computed_line"`
 	Currency             string            `json:"currency"`
@@ -135,9 +194,10 @@ type OrderItem struct {
 	UnitPriceE8           int64             `json:"-"`
 	UnitPriceE4           int64             `json:"unit_price_e4"`
 	UnitPrice             string            `json:"unit_price"`
-	PriceBasisQuantityE4  int64             `json:"price_basis_quantity_e4,omitempty"`
-	PriceBasisQuantity    string            `json:"price_basis_quantity,omitempty"`
-	ConversionFactorE4    int64             `json:"conversion_factor_e4,omitempty"`
+	PriceBasisQuantityE4    int64             `json:"price_basis_quantity_e4,omitempty"`
+	PriceBasisQuantity      string            `json:"price_basis_quantity,omitempty"`
+	PriceBasisUnitOfMeasure string            `json:"price_basis_uom,omitempty"`
+	ConversionFactorE4      int64             `json:"conversion_factor_e4,omitempty"`
 	ComputedLineMinor     int64             `json:"computed_line_minor"`
 	ComputedLine          string            `json:"computed_line"`
 	Currency              string            `json:"currency"`
@@ -271,6 +331,7 @@ type InvoiceItem struct {
 	UnitPrice                string            `json:"unit_price"`
 	PriceBasisQuantityE4     int64             `json:"price_basis_quantity_e4,omitempty"`
 	PriceBasisQuantity       string            `json:"price_basis_quantity,omitempty"`
+	PriceBasisUnitOfMeasure  string            `json:"price_basis_uom,omitempty"`
 	ConversionFactorE4       int64             `json:"conversion_factor_e4,omitempty"`
 	Currency                 string            `json:"currency"`
 	SupplierPartID           string            `json:"supplier_part_id,omitempty"`
@@ -368,13 +429,22 @@ type StatusUpdate struct {
 	PaymentStatusType string `json:"payment_status_type,omitempty"`
 }
 
+// ProfileTransaction describes one <Transaction> entry inside <ProfileResponse>.
+type ProfileTransaction struct {
+	RequestName string            `json:"request_name"`
+	URL         string            `json:"url"`
+	Options     map[string]string `json:"options,omitempty"`
+}
+
 // Response describes <Response>.
 type Response struct {
-	StatusCode  int    `json:"status_code"`
-	StatusText  string `json:"status_text"`
-	StatusBody  string `json:"status_body,omitempty"`
-	StartURL    string `json:"start_url,omitempty"`
-	EffectiveAt string `json:"effective_date,omitempty"`
+	StatusCode   int                  `json:"status_code"`
+	StatusText   string               `json:"status_text"`
+	StatusBody   string               `json:"status_body,omitempty"`
+	StartURL     string               `json:"start_url,omitempty"`
+	EffectiveAt  string               `json:"effective_date,omitempty"`
+	LastRefresh  string               `json:"last_refresh,omitempty"`
+	Transactions []ProfileTransaction `json:"transactions,omitempty"`
 }
 
 // Diagnostic represents a structured error or warning emitted during parsing or auditing.

@@ -32,10 +32,19 @@ type xmlSenderParty struct {
 }
 
 type xmlCredential struct {
-	Domain       string `xml:"domain,attr"`
-	Type         string `xml:"type,attr"`
-	Identity     string `xml:"Identity"`
-	SharedSecret string `xml:"SharedSecret"`
+	Domain        string            `xml:"domain,attr"`
+	Type          string            `xml:"type,attr"`
+	Identity      string            `xml:"Identity"`
+	SharedSecret  string            `xml:"SharedSecret"`
+	CredentialMac *xmlCredentialMac `xml:"CredentialMac"`
+}
+
+type xmlCredentialMac struct {
+	Type           string `xml:"type,attr"`
+	Algorithm      string `xml:"algorithm,attr"`
+	CreationDate   string `xml:"creationDate,attr"`
+	ExpirationDate string `xml:"expirationDate,attr"`
+	Value          string `xml:",chardata"`
 }
 
 type xmlRawChild struct {
@@ -79,8 +88,20 @@ type xmlPunchOutSetupResponse struct {
 }
 
 type xmlProfileResponse struct {
-	EffectiveDate string `xml:"effectiveDate,attr"`
-	LastRefresh   string `xml:"lastRefresh,attr"`
+	EffectiveDate string                  `xml:"effectiveDate,attr"`
+	LastRefresh   string                  `xml:"lastRefresh,attr"`
+	Transactions  []xmlProfileTransaction `xml:"Transaction"`
+}
+
+type xmlProfileTransaction struct {
+	RequestName string            `xml:"requestName,attr"`
+	URL         string            `xml:"URL"`
+	Options     []xmlProfileOption `xml:"Option"`
+}
+
+type xmlProfileOption struct {
+	Name  string `xml:"name,attr"`
+	Value string `xml:",chardata"`
 }
 
 type xmlProfileRequest struct{}
@@ -233,7 +254,10 @@ type xmlInvoiceHeader struct {
 	Operation         string `xml:"operation,attr"`
 	InvoiceDate       string `xml:"invoiceDate,attr"`
 	IsInformationOnly string `xml:"isInformationOnly,attr"`
-	LineIndicator     struct {
+	HeaderIndicator   struct {
+		IsHeaderInvoice string `xml:"isHeaderInvoice,attr"`
+	} `xml:"InvoiceDetailHeaderIndicator"`
+	LineIndicator struct {
 		IsTaxInLine      string `xml:"isTaxInLine,attr"`
 		IsShippingInLine string `xml:"isShippingInLine,attr"`
 	} `xml:"InvoiceDetailLineIndicator"`
@@ -268,7 +292,13 @@ type xmlInvoiceOrder struct {
 }
 
 type xmlInvoiceDetailHeaderOrder struct {
-	OrderInfo xmlInvoiceOrderInfo `xml:"InvoiceDetailOrderInfo"`
+	OrderInfo    xmlInvoiceOrderInfo     `xml:"InvoiceDetailOrderInfo"`
+	OrderSummary *xmlInvoiceOrderSummary `xml:"InvoiceDetailOrderSummary"`
+}
+
+type xmlInvoiceOrderSummary struct {
+	InvoiceLineNumber string   `xml:"invoiceLineNumber,attr"`
+	SubtotalAmount    xmlTotal `xml:"SubtotalAmount"`
 }
 
 type xmlInvoiceDiscount struct {
@@ -279,6 +309,7 @@ type xmlInvoiceDiscount struct {
 type xmlPriceBasisQuantity struct {
 	Quantity         string `xml:"quantity,attr"`
 	ConversionFactor string `xml:"conversionFactor,attr"`
+	UnitOfMeasure    string `xml:"UnitOfMeasure"`
 }
 
 type xmlInvoiceDetailItem struct {
@@ -292,6 +323,11 @@ type xmlInvoiceDetailItem struct {
 		ItemID      xmlItemID   `xml:"ItemID"`
 		Description xmlLangText `xml:"Description"`
 	} `xml:"InvoiceDetailItemReference"`
+	ServiceItemRef *struct {
+		LineNumber  string      `xml:"lineNumber,attr"`
+		ItemID      xmlItemID   `xml:"ItemID"`
+		Description xmlLangText `xml:"Description"`
+	} `xml:"InvoiceDetailServiceItemReference"`
 	Description           xmlLangText         `xml:"Description"`
 	SubtotalAmount        xmlTotal            `xml:"SubtotalAmount"`
 	Tax                   *xmlTax             `xml:"Tax"`

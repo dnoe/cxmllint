@@ -64,6 +64,19 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 		ln = parsed
 	}
 	refLN, _ := strconv.Atoi(strings.TrimSpace(it.ItemRef.LineNumber))
+	partID := strings.TrimSpace(it.ItemRef.ItemID.SupplierPartID)
+	desc := strings.TrimSpace(it.ItemRef.Description.Text)
+	if it.ServiceItemRef != nil {
+		if svcLN, sErr := strconv.Atoi(strings.TrimSpace(it.ServiceItemRef.LineNumber)); sErr == nil && svcLN > 0 {
+			refLN = svcLN
+		}
+		if sPart := strings.TrimSpace(it.ServiceItemRef.ItemID.SupplierPartID); sPart != "" {
+			partID = sPart
+		}
+		if sDesc := strings.TrimSpace(it.ServiceItemRef.Description.Text); sDesc != "" {
+			desc = sDesc
+		}
+	}
 
 	invalidQty := false
 	qtyE4, err := ParseDecimalE4(it.Quantity)
@@ -96,7 +109,7 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 		itemCur = headerCurrency
 	}
 	itemScale := CurrencyScale(itemCur)
-	basisQtyE4, convFactorE4, basisQtyStr := parsePriceBasisQuantity(it.PriceBasisQty, diags, ln, "InvoiceDetailItem")
+	basisQtyE4, convFactorE4, basisQtyStr, basisUOM := parsePriceBasisQuantity(it.PriceBasisQty, diags, ln, "InvoiceDetailItem")
 	priceVal := priceE4
 	if priceScale == 8 {
 		priceVal = priceE8
@@ -148,7 +161,6 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 		repNetMin, _ = parseMoneyOrWarn(it.NetAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.NetAmount", diags)
 	}
 
-	desc := strings.TrimSpace(it.ItemRef.Description.Text)
 	if desc == "" {
 		desc = strings.TrimSpace(it.Description.Text)
 	}
@@ -171,9 +183,10 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 		UnitPrice:                priceDisp,
 		PriceBasisQuantityE4:     basisQtyE4,
 		PriceBasisQuantity:       basisQtyStr,
+		PriceBasisUnitOfMeasure:  basisUOM,
 		ConversionFactorE4:       convFactorE4,
 		Currency:                 itemCur,
-		SupplierPartID:           strings.TrimSpace(it.ItemRef.ItemID.SupplierPartID),
+		SupplierPartID:           partID,
 		Description:              desc,
 		ReportedSubtotalMinor:    repSub,
 		ComputedSubtotalMinor:    compSub,
@@ -329,7 +342,7 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		}
 	}
 	repSumSub, _ := parseMoneyOrWarn(sum.SubtotalAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.SubtotalAmount", &diags)
-	if len(inv.HeaderOrders) > 0 && len(out.Items) == 0 {
+	if (len(inv.HeaderOrders) > 0 || strings.EqualFold(strings.TrimSpace(hdr.HeaderIndicator.IsHeaderInvoice), "yes")) && len(out.Items) == 0 {
 		out.IsHeaderLevel = true
 		computedSub = repSumSub
 	}

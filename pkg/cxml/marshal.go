@@ -152,6 +152,33 @@ func MarshalResponse(payloadID, ts string, code int, text, body, startURL string
 	return buf.Bytes()
 }
 
+// MarshalProfileResponse synthesizes a compliant cXML <ProfileResponse> reply to <ProfileRequest/>.
+func MarshalProfileResponse(payloadID, ts, effectiveDate string, transactions []ProfileTransaction) []byte {
+	if strings.TrimSpace(effectiveDate) == "" {
+		effectiveDate = ts
+	}
+	txs := transactions
+	if len(txs) == 0 {
+		txs = []ProfileTransaction{{
+			RequestName: "OrderRequest",
+			URL:         "https://api.cxmlhook.dev/v1/inbound/cxml",
+		}}
+	}
+	var buf bytes.Buffer
+	buf.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
+	buf.WriteString(`<!DOCTYPE cXML SYSTEM "` + DefaultDTDURL + `">` + "\n")
+	buf.WriteString(fmt.Sprintf(`<cXML payloadID="%s" timestamp="%s">`+"\n", xmlEscapeAttr(payloadID), xmlEscapeAttr(ts)))
+	writeResponseXML(&buf, &Response{
+		StatusCode:   200,
+		StatusText:   "OK",
+		EffectiveAt:  effectiveDate,
+		LastRefresh:  ts,
+		Transactions: txs,
+	})
+	buf.WriteString("</cXML>\n")
+	return buf.Bytes()
+}
+
 // MarshalPunchOutFormHTML generates a self-submitting HTML form carrying cXML-urlencoded or cXML-base64.
 func MarshalPunchOutFormHTML(returnURL, encoding string, cxmlBytes []byte) (string, map[string]string, error) {
 	u, err := url.Parse(strings.TrimSpace(returnURL))
@@ -190,6 +217,37 @@ func writeResponseXML(buf *bytes.Buffer, r *Response) {
 		buf.WriteString("    <PunchOutSetupResponse>\n")
 		buf.WriteString(fmt.Sprintf("      <StartPage><URL>%s</URL></StartPage>\n", xmlEscapeText(r.StartURL)))
 		buf.WriteString("    </PunchOutSetupResponse>\n")
+	} else if r.EffectiveAt != "" || len(r.Transactions) > 0 {
+		eff := strings.TrimSpace(r.EffectiveAt)
+		attrs := fmt.Sprintf(`effectiveDate="%s"`, xmlEscapeAttr(eff))
+		if strings.TrimSpace(r.LastRefresh) != "" {
+			attrs += fmt.Sprintf(` lastRefresh="%s"`, xmlEscapeAttr(strings.TrimSpace(r.LastRefresh)))
+		}
+		buf.WriteString("    <ProfileResponse " + attrs + ">\n")
+		txs := r.Transactions
+		if len(txs) == 0 {
+			txs = []ProfileTransaction{{RequestName: "OrderRequest", URL: "https://api.cxmlhook.dev/v1/inbound/cxml"}}
+		}
+		for _, tx := range txs {
+			reqName := strings.TrimSpace(tx.RequestName)
+			if reqName == "" {
+				continue
+			}
+			buf.WriteString(fmt.Sprintf(`      <Transaction requestName="%s">`+"\n", xmlEscapeAttr(reqName)))
+			buf.WriteString(fmt.Sprintf("        <URL>%s</URL>\n", xmlEscapeText(strings.TrimSpace(tx.URL))))
+			if len(tx.Options) > 0 {
+				optKeys := make([]string, 0, len(tx.Options))
+				for k := range tx.Options {
+					optKeys = append(optKeys, k)
+				}
+				slices.Sort(optKeys)
+				for _, k := range optKeys {
+					buf.WriteString(fmt.Sprintf(`        <Option name="%s">%s</Option>`+"\n", xmlEscapeAttr(k), xmlEscapeText(tx.Options[k])))
+				}
+			}
+			buf.WriteString("      </Transaction>\n")
+		}
+		buf.WriteString("    </ProfileResponse>\n")
 	}
 	buf.WriteString("  </Response>\n")
 }
@@ -220,7 +278,22 @@ func writeHeader(buf *bytes.Buffer, h Header) {
 	for _, c := range h.SenderCredentials {
 		buf.WriteString(fmt.Sprintf(`      <Credential %s>`+"\n", credAttrs(c)))
 		buf.WriteString(fmt.Sprintf("        <Identity>%s</Identity>\n", xmlEscapeText(c.Identity)))
-		if c.SharedSecret != "" {
+		if c.CredentialMac != nil && strings.TrimSpace(c.CredentialMac.Value) != "" {
+			macType := strings.TrimSpace(c.CredentialMac.Type)
+			if macType == "" {
+				macType = "FromSenderCredentials"
+			}
+			alg := strings.TrimSpace(c.CredentialMac.Algorithm)
+			if alg == "" {
+				alg = "HMAC-SHA1-96"
+			}
+			buf.WriteString(fmt.Sprintf(`        <CredentialMac type="%s" algorithm="%s" creationDate="%s" expirationDate="%s">%s</CredentialMac>`+"\n",
+				xmlEscapeAttr(macType),
+				xmlEscapeAttr(alg),
+				xmlEscapeAttr(strings.TrimSpace(c.CredentialMac.CreationDate)),
+				xmlEscapeAttr(strings.TrimSpace(c.CredentialMac.ExpirationDate)),
+				xmlEscapeText(strings.TrimSpace(c.CredentialMac.Value))))
+		} else if c.SharedSecret != "" {
 			buf.WriteString(fmt.Sprintf("        <SharedSecret>%s</SharedSecret>\n", xmlEscapeText(c.SharedSecret)))
 		}
 		buf.WriteString("      </Credential>\n")
@@ -306,14 +379,16 @@ func writePunchOutOrderMessage(buf *bytes.Buffer, po *PunchOutOrder, lang string
 			xmlEscapeAttr(cur), xmlEscapeText(formatUnitPriceMarshal(it.UnitPriceE8, it.UnitPriceE4))))
 		buf.WriteString(fmt.Sprintf(`          <Description xml:lang="%s">%s</Description>`+"\n", xmlEscapeAttr(lang), xmlEscapeText(it.Description)))
 		buf.WriteString(fmt.Sprintf("          <UnitOfMeasure>%s</UnitOfMeasure>\n", xmlEscapeText(it.UnitOfMeasure)))
-		writePriceBasisQty(buf, "          ", it.PriceBasisQuantityE4, it.ConversionFactorE4)
-		if it.UNSPSC != "" {
-			dom := it.ClassificationDom
-			if dom == "" {
-				dom = "UNSPSC"
-			}
-			buf.WriteString(fmt.Sprintf(`          <Classification domain="%s">%s</Classification>`+"\n", xmlEscapeAttr(dom), xmlEscapeText(it.UNSPSC)))
+		pbqUOM := it.PriceBasisUnitOfMeasure
+		if pbqUOM == "" {
+			pbqUOM = it.UnitOfMeasure
 		}
+		writePriceBasisQty(buf, "          ", it.PriceBasisQuantityE4, it.ConversionFactorE4, pbqUOM)
+		dom := it.ClassificationDom
+		if dom == "" {
+			dom = "UNSPSC"
+		}
+		buf.WriteString(fmt.Sprintf(`          <Classification domain="%s">%s</Classification>`+"\n", xmlEscapeAttr(dom), xmlEscapeText(it.UNSPSC)))
 		if it.ManufacturerPartID != "" {
 			buf.WriteString(fmt.Sprintf("          <ManufacturerPartID>%s</ManufacturerPartID>\n", xmlEscapeText(it.ManufacturerPartID)))
 		}
@@ -323,8 +398,8 @@ func writePunchOutOrderMessage(buf *bytes.Buffer, po *PunchOutOrder, lang string
 		if it.LeadTimeDays > 0 {
 			buf.WriteString(fmt.Sprintf("          <LeadTime>%d</LeadTime>\n", it.LeadTimeDays))
 		}
+		writeExtrinsics(buf, "          ", it.Extrinsics)
 		buf.WriteString("        </ItemDetail>\n")
-		writeExtrinsics(buf, "        ", it.Extrinsics)
 		buf.WriteString("      </ItemIn>\n")
 	}
 	buf.WriteString("    </PunchOutOrderMessage>\n")
@@ -402,25 +477,27 @@ func writeOrderRequest(buf *bytes.Buffer, o *Order, lang string) {
 			xmlEscapeAttr(cur), xmlEscapeText(formatUnitPriceMarshal(it.UnitPriceE8, it.UnitPriceE4))))
 		buf.WriteString(fmt.Sprintf(`          <Description xml:lang="%s">%s</Description>`+"\n", xmlEscapeAttr(lang), xmlEscapeText(it.Description)))
 		buf.WriteString(fmt.Sprintf("          <UnitOfMeasure>%s</UnitOfMeasure>\n", xmlEscapeText(it.UnitOfMeasure)))
-		writePriceBasisQty(buf, "          ", it.PriceBasisQuantityE4, it.ConversionFactorE4)
-		if it.UNSPSC != "" {
-			dom := it.ClassificationDom
-			if dom == "" {
-				dom = "UNSPSC"
-			}
-			buf.WriteString(fmt.Sprintf(`          <Classification domain="%s">%s</Classification>`+"\n", xmlEscapeAttr(dom), xmlEscapeText(it.UNSPSC)))
+		pbqUOM := it.PriceBasisUnitOfMeasure
+		if pbqUOM == "" {
+			pbqUOM = it.UnitOfMeasure
 		}
+		writePriceBasisQty(buf, "          ", it.PriceBasisQuantityE4, it.ConversionFactorE4, pbqUOM)
+		dom := it.ClassificationDom
+		if dom == "" {
+			dom = "UNSPSC"
+		}
+		buf.WriteString(fmt.Sprintf(`          <Classification domain="%s">%s</Classification>`+"\n", xmlEscapeAttr(dom), xmlEscapeText(it.UNSPSC)))
 		if it.ManufacturerPartID != "" {
 			buf.WriteString(fmt.Sprintf("          <ManufacturerPartID>%s</ManufacturerPartID>\n", xmlEscapeText(it.ManufacturerPartID)))
 		}
 		if it.ManufacturerName != "" {
 			buf.WriteString(fmt.Sprintf("          <ManufacturerName>%s</ManufacturerName>\n", xmlEscapeText(it.ManufacturerName)))
 		}
+		writeExtrinsics(buf, "          ", it.Extrinsics)
 		buf.WriteString("        </ItemDetail>\n")
 		if it.Comments != "" {
 			buf.WriteString(fmt.Sprintf(`        <Comments xml:lang="%s">%s</Comments>`+"\n", xmlEscapeAttr(lang), xmlEscapeText(it.Comments)))
 		}
-		writeExtrinsics(buf, "        ", it.Extrinsics)
 		buf.WriteString("      </ItemOut>\n")
 	}
 	buf.WriteString("    </OrderRequest>\n")
@@ -493,17 +570,24 @@ func writeShipNoticeRequest(buf *bytes.Buffer, s *ShipNotice, lang string) {
 	buf.WriteString("      </ShipNoticeHeader>\n")
 	if s.CarrierIdentifier != "" || s.TrackingNumber != "" {
 		buf.WriteString("      <ShipControl>\n")
-		if s.CarrierIdentifier != "" {
-			dom := s.CarrierDomain
-			if dom == "" {
-				dom = "SCAC"
-			}
-			buf.WriteString(fmt.Sprintf(`        <CarrierIdentifier domain="%s">%s</CarrierIdentifier>`+"\n",
-				xmlEscapeAttr(dom), xmlEscapeText(s.CarrierIdentifier)))
+		dom := s.CarrierDomain
+		carrierID := strings.TrimSpace(s.CarrierIdentifier)
+		if carrierID == "" {
+			dom = "companyName"
+			carrierID = "Unknown"
+		} else if dom == "" {
+			dom = "SCAC"
 		}
-		if s.TrackingNumber != "" {
-			buf.WriteString(fmt.Sprintf("        <ShipmentIdentifier>%s</ShipmentIdentifier>\n", xmlEscapeText(s.TrackingNumber)))
+		buf.WriteString(fmt.Sprintf(`        <CarrierIdentifier domain="%s">%s</CarrierIdentifier>`+"\n",
+			xmlEscapeAttr(dom), xmlEscapeText(carrierID)))
+		shipID := strings.TrimSpace(s.TrackingNumber)
+		if shipID == "" {
+			shipID = strings.TrimSpace(s.ShipmentID)
 		}
+		if shipID == "" {
+			shipID = "UNKNOWN"
+		}
+		buf.WriteString(fmt.Sprintf("        <ShipmentIdentifier>%s</ShipmentIdentifier>\n", xmlEscapeText(shipID)))
 		buf.WriteString("      </ShipControl>\n")
 	}
 	portions := s.Portions
@@ -544,16 +628,45 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 	}
 	buf.WriteString("    <InvoiceDetailRequest>\n")
 	buf.WriteString("      <InvoiceDetailRequestHeader " + invAttrs + ">\n")
-	buf.WriteString("        <InvoiceDetailHeaderIndicator/>\n")
-	taxInline := "no"
+	if inv.IsHeaderLevel {
+		buf.WriteString(`        <InvoiceDetailHeaderIndicator isHeaderInvoice="yes"/>` + "\n")
+	} else {
+		buf.WriteString("        <InvoiceDetailHeaderIndicator/>\n")
+	}
+	hasSpecialHandlingInLine := false
+	hasDiscountInLine := false
+	for _, it := range inv.Items {
+		if it.LineSpecialHandlingMinor != 0 {
+			hasSpecialHandlingInLine = true
+		}
+		if it.LineDiscountMinor != 0 {
+			hasDiscountInLine = true
+		}
+	}
+	for _, ord := range inv.Orders {
+		for _, it := range ord.Items {
+			if it.LineSpecialHandlingMinor != 0 {
+				hasSpecialHandlingInLine = true
+			}
+			if it.LineDiscountMinor != 0 {
+				hasDiscountInLine = true
+			}
+		}
+	}
+	var lineIndAttrs string
 	if inv.IsTaxInLine {
-		taxInline = "yes"
+		lineIndAttrs += ` isTaxInLine="yes"`
 	}
-	shipInline := "no"
+	if hasSpecialHandlingInLine {
+		lineIndAttrs += ` isSpecialHandlingInLine="yes"`
+	}
 	if inv.IsShippingInLine {
-		shipInline = "yes"
+		lineIndAttrs += ` isShippingInLine="yes"`
 	}
-	buf.WriteString(fmt.Sprintf(`        <InvoiceDetailLineIndicator isTaxInLine="%s" isShippingInLine="%s"/>`+"\n", taxInline, shipInline))
+	if hasDiscountInLine {
+		lineIndAttrs += ` isDiscountInLine="yes"`
+	}
+	buf.WriteString("        <InvoiceDetailLineIndicator" + lineIndAttrs + "/>\n")
 	for _, p := range inv.Partners {
 		buf.WriteString("        <InvoicePartner>\n")
 		writeContact(buf, "          ", p, lang)
@@ -568,15 +681,23 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 	writeExtrinsics(buf, "        ", inv.Extrinsics)
 	buf.WriteString("      </InvoiceDetailRequestHeader>\n")
 
+	sum := inv.Summary
+	cur := sum.Currency
+	if cur == "" {
+		cur = inv.Currency
+	}
+
 	if inv.IsHeaderLevel && len(inv.Items) == 0 {
 		buf.WriteString("      <InvoiceDetailHeaderOrder>\n")
-		buf.WriteString("        <InvoiceDetailOrderInfo>\n")
-		if inv.OrderID != "" {
-			writeOrderReference(buf, "          ", inv.OrderID, inv.OrderDate, inv.OrderPayloadRef)
-		} else if inv.AgreementID != "" {
-			buf.WriteString(fmt.Sprintf(`          <MasterAgreementReference agreementID="%s"/>`+"\n", xmlEscapeAttr(inv.AgreementID)))
+		writeInvoiceDetailOrderInfo(buf, "        ", inv.OrderID, inv.OrderDate, inv.OrderPayloadRef, inv.AgreementID, inv.InvoiceID)
+		hdrSub := sum.ReportedSubtotalMinor
+		if hdrSub == 0 {
+			hdrSub = sum.ComputedSubtotalMinor
 		}
-		buf.WriteString("        </InvoiceDetailOrderInfo>\n")
+		buf.WriteString(`        <InvoiceDetailOrderSummary invoiceLineNumber="1">` + "\n")
+		buf.WriteString(fmt.Sprintf(`          <SubtotalAmount><Money currency="%s">%s</Money></SubtotalAmount>`+"\n",
+			xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(hdrSub, cur))))
+		buf.WriteString("        </InvoiceDetailOrderSummary>\n")
 		buf.WriteString("      </InvoiceDetailHeaderOrder>\n")
 	} else {
 		orders := inv.Orders
@@ -590,72 +711,115 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 		}
 		for _, ord := range orders {
 			buf.WriteString("      <InvoiceDetailOrder>\n")
-			buf.WriteString("        <InvoiceDetailOrderInfo>\n")
-			if ord.OrderID != "" {
-				writeOrderReference(buf, "          ", ord.OrderID, ord.OrderDate, ord.OrderPayloadRef)
-			} else if inv.AgreementID != "" {
-				buf.WriteString(fmt.Sprintf(`          <MasterAgreementReference agreementID="%s"/>`+"\n", xmlEscapeAttr(inv.AgreementID)))
-			}
-			buf.WriteString("        </InvoiceDetailOrderInfo>\n")
+			writeInvoiceDetailOrderInfo(buf, "        ", ord.OrderID, ord.OrderDate, ord.OrderPayloadRef, inv.AgreementID, inv.InvoiceID)
 			for _, it := range ord.Items {
-				tag := "InvoiceDetailItem"
-				if it.IsServiceItem {
-					tag = "InvoiceDetailServiceItem"
+				itCur := it.Currency
+				if itCur == "" {
+					itCur = inv.Currency
 				}
-				cur := it.Currency
-				if cur == "" {
-					cur = inv.Currency
-				}
-				buf.WriteString(fmt.Sprintf(`        <%s invoiceLineNumber="%d" quantity="%s">`+"\n",
-					tag, it.InvoiceLineNumber, xmlEscapeAttr(trimDecimalZeroes(FormatE4(it.QuantityE4)))))
-				buf.WriteString(fmt.Sprintf("          <UnitOfMeasure>%s</UnitOfMeasure>\n", xmlEscapeText(it.UnitOfMeasure)))
-				buf.WriteString(fmt.Sprintf(`          <UnitPrice><Money currency="%s">%s</Money></UnitPrice>`+"\n",
-					xmlEscapeAttr(cur), xmlEscapeText(formatUnitPriceMarshal(it.UnitPriceE8, it.UnitPriceE4))))
-				writePriceBasisQty(buf, "          ", it.PriceBasisQuantityE4, it.ConversionFactorE4)
 				refLN := it.ReferenceLineNumber
 				if refLN <= 0 {
 					refLN = it.InvoiceLineNumber
 				}
+				pbqUOM := it.PriceBasisUnitOfMeasure
+				if pbqUOM == "" {
+					pbqUOM = it.UnitOfMeasure
+				}
+				if it.IsServiceItem {
+					buf.WriteString(fmt.Sprintf(`        <InvoiceDetailServiceItem invoiceLineNumber="%d" quantity="%s">`+"\n",
+						it.InvoiceLineNumber, xmlEscapeAttr(trimDecimalZeroes(FormatE4(it.QuantityE4)))))
+					buf.WriteString(fmt.Sprintf(`          <InvoiceDetailServiceItemReference lineNumber="%d">`+"\n", refLN))
+					if it.SupplierPartID != "" {
+						buf.WriteString(fmt.Sprintf("            <ItemID><SupplierPartID>%s</SupplierPartID></ItemID>\n", xmlEscapeText(it.SupplierPartID)))
+					}
+					if it.Description != "" {
+						buf.WriteString(fmt.Sprintf(`            <Description xml:lang="%s">%s</Description>`+"\n", xmlEscapeAttr(lang), xmlEscapeText(it.Description)))
+					}
+					buf.WriteString("          </InvoiceDetailServiceItemReference>\n")
+					buf.WriteString(fmt.Sprintf(`          <SubtotalAmount><Money currency="%s">%s</Money></SubtotalAmount>`+"\n",
+						xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.ReportedSubtotalMinor, itCur))))
+					if it.UnitOfMeasure != "" || it.UnitPriceE4 != 0 || it.UnitPriceE8 != 0 {
+						uom := it.UnitOfMeasure
+						if uom == "" {
+							uom = "EA"
+						}
+						if pbqUOM == "" {
+							pbqUOM = uom
+						}
+						buf.WriteString(fmt.Sprintf("          <UnitOfMeasure>%s</UnitOfMeasure>\n", xmlEscapeText(uom)))
+						buf.WriteString(fmt.Sprintf(`          <UnitPrice><Money currency="%s">%s</Money></UnitPrice>`+"\n",
+							xmlEscapeAttr(itCur), xmlEscapeText(formatUnitPriceMarshal(it.UnitPriceE8, it.UnitPriceE4))))
+						writePriceBasisQty(buf, "          ", it.PriceBasisQuantityE4, it.ConversionFactorE4, pbqUOM)
+					}
+					if it.HasTax || it.TaxMinor != 0 || len(it.TaxDetails) > 0 {
+						writeTaxDesc(buf, "          ", itCur, it.TaxMinor, it.TaxDetails, lang, "")
+					}
+					if it.HasGross {
+						buf.WriteString(fmt.Sprintf(`          <GrossAmount><Money currency="%s">%s</Money></GrossAmount>`+"\n",
+							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.ReportedGrossMinor, itCur))))
+					}
+					if it.LineDiscountMinor != 0 {
+						buf.WriteString(fmt.Sprintf(`          <InvoiceDetailDiscount><Money currency="%s">%s</Money></InvoiceDetailDiscount>`+"\n",
+							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.LineDiscountMinor, itCur))))
+					}
+					if it.HasNet {
+						buf.WriteString(fmt.Sprintf(`          <NetAmount><Money currency="%s">%s</Money></NetAmount>`+"\n",
+							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.ReportedNetMinor, itCur))))
+					}
+					writeExtrinsics(buf, "          ", it.Extrinsics)
+					buf.WriteString("        </InvoiceDetailServiceItem>\n")
+					continue
+				}
+
+				buf.WriteString(fmt.Sprintf(`        <InvoiceDetailItem invoiceLineNumber="%d" quantity="%s">`+"\n",
+					it.InvoiceLineNumber, xmlEscapeAttr(trimDecimalZeroes(FormatE4(it.QuantityE4)))))
+				buf.WriteString(fmt.Sprintf("          <UnitOfMeasure>%s</UnitOfMeasure>\n", xmlEscapeText(it.UnitOfMeasure)))
+				buf.WriteString(fmt.Sprintf(`          <UnitPrice><Money currency="%s">%s</Money></UnitPrice>`+"\n",
+					xmlEscapeAttr(itCur), xmlEscapeText(formatUnitPriceMarshal(it.UnitPriceE8, it.UnitPriceE4))))
+				writePriceBasisQty(buf, "          ", it.PriceBasisQuantityE4, it.ConversionFactorE4, pbqUOM)
 				buf.WriteString(fmt.Sprintf(`          <InvoiceDetailItemReference lineNumber="%d">`+"\n", refLN))
 				buf.WriteString(fmt.Sprintf("            <ItemID><SupplierPartID>%s</SupplierPartID></ItemID>\n", xmlEscapeText(it.SupplierPartID)))
 				buf.WriteString(fmt.Sprintf(`            <Description xml:lang="%s">%s</Description>`+"\n", xmlEscapeAttr(lang), xmlEscapeText(it.Description)))
 				buf.WriteString("          </InvoiceDetailItemReference>\n")
 				buf.WriteString(fmt.Sprintf(`          <SubtotalAmount><Money currency="%s">%s</Money></SubtotalAmount>`+"\n",
-					xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.ReportedSubtotalMinor, cur))))
+					xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.ReportedSubtotalMinor, itCur))))
 				if it.HasTax || it.TaxMinor != 0 || len(it.TaxDetails) > 0 {
-					writeTaxDesc(buf, "          ", cur, it.TaxMinor, it.TaxDetails, lang, "")
-				}
-				if it.LineShippingMinor != 0 {
-					buf.WriteString(fmt.Sprintf(`          <InvoiceDetailLineShipping><Money currency="%s">%s</Money></InvoiceDetailLineShipping>`+"\n",
-						xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.LineShippingMinor, cur))))
+					writeTaxDesc(buf, "          ", itCur, it.TaxMinor, it.TaxDetails, lang, "")
 				}
 				if it.LineSpecialHandlingMinor != 0 {
-					buf.WriteString(fmt.Sprintf(`          <InvoiceDetailLineSpecialHandling><Money currency="%s">%s</Money></InvoiceDetailLineSpecialHandling>`+"\n",
-						xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.LineSpecialHandlingMinor, cur))))
+					buf.WriteString("          <InvoiceDetailLineSpecialHandling>\n")
+					buf.WriteString(fmt.Sprintf(`            <Description xml:lang="%s">Special Handling</Description>`+"\n", xmlEscapeAttr(lang)))
+					buf.WriteString(fmt.Sprintf(`            <Money currency="%s">%s</Money>`+"\n",
+						xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.LineSpecialHandlingMinor, itCur))))
+					buf.WriteString("          </InvoiceDetailLineSpecialHandling>\n")
 				}
-				if it.LineDiscountMinor != 0 {
-					buf.WriteString(fmt.Sprintf(`          <InvoiceDetailDiscount><Money currency="%s">%s</Money></InvoiceDetailDiscount>`+"\n",
-						xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.LineDiscountMinor, cur))))
+				if it.LineShippingMinor != 0 {
+					buf.WriteString("          <InvoiceDetailLineShipping>\n")
+					buf.WriteString("            <InvoiceDetailShipping>\n")
+					buf.WriteString(fmt.Sprintf(`              <Contact role="shipFrom"><Name xml:lang="%s">Ship From</Name></Contact>`+"\n", xmlEscapeAttr(lang)))
+					buf.WriteString(fmt.Sprintf(`              <Contact role="shipTo"><Name xml:lang="%s">Ship To</Name></Contact>`+"\n", xmlEscapeAttr(lang)))
+					buf.WriteString("            </InvoiceDetailShipping>\n")
+					buf.WriteString(fmt.Sprintf(`            <Money currency="%s">%s</Money>`+"\n",
+						xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.LineShippingMinor, itCur))))
+					buf.WriteString("          </InvoiceDetailLineShipping>\n")
 				}
 				if it.HasGross {
 					buf.WriteString(fmt.Sprintf(`          <GrossAmount><Money currency="%s">%s</Money></GrossAmount>`+"\n",
-						xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.ReportedGrossMinor, cur))))
+						xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.ReportedGrossMinor, itCur))))
+				}
+				if it.LineDiscountMinor != 0 {
+					buf.WriteString(fmt.Sprintf(`          <InvoiceDetailDiscount><Money currency="%s">%s</Money></InvoiceDetailDiscount>`+"\n",
+						xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.LineDiscountMinor, itCur))))
 				}
 				if it.HasNet {
 					buf.WriteString(fmt.Sprintf(`          <NetAmount><Money currency="%s">%s</Money></NetAmount>`+"\n",
-						xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(it.ReportedNetMinor, cur))))
+						xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.ReportedNetMinor, itCur))))
 				}
 				writeExtrinsics(buf, "          ", it.Extrinsics)
-				buf.WriteString(fmt.Sprintf("        </%s>\n", tag))
+				buf.WriteString("        </InvoiceDetailItem>\n")
 			}
 			buf.WriteString("      </InvoiceDetailOrder>\n")
 		}
-	}
-
-	sum := inv.Summary
-	cur := sum.Currency
-	if cur == "" {
-		cur = inv.Currency
 	}
 	buf.WriteString("      <InvoiceDetailSummary>\n")
 	buf.WriteString(fmt.Sprintf(`        <SubtotalAmount><Money currency="%s">%s</Money></SubtotalAmount>`+"\n",
@@ -702,7 +866,7 @@ func formatUnitPriceMarshal(priceE8, priceE4 int64) string {
 	return trimPriceMin2(FormatE4(priceE4))
 }
 
-func writePriceBasisQty(buf *bytes.Buffer, indent string, basisQtyE4, convFactorE4 int64) {
+func writePriceBasisQty(buf *bytes.Buffer, indent string, basisQtyE4, convFactorE4 int64, uom string) {
 	if basisQtyE4 <= 0 && convFactorE4 <= 0 {
 		return
 	}
@@ -714,8 +878,12 @@ func writePriceBasisQty(buf *bytes.Buffer, indent string, basisQtyE4, convFactor
 	if c <= 0 {
 		c = 10000
 	}
-	buf.WriteString(fmt.Sprintf(`%s<PriceBasisQuantity quantity="%s" conversionFactor="%s"><UnitOfMeasure>EA</UnitOfMeasure></PriceBasisQuantity>`+"\n",
-		indent, xmlEscapeAttr(trimDecimalZeroes(FormatE4(q))), xmlEscapeAttr(trimDecimalZeroes(FormatE4(c)))))
+	unit := strings.TrimSpace(uom)
+	if unit == "" {
+		unit = "EA"
+	}
+	buf.WriteString(fmt.Sprintf(`%s<PriceBasisQuantity quantity="%s" conversionFactor="%s"><UnitOfMeasure>%s</UnitOfMeasure></PriceBasisQuantity>`+"\n",
+		indent, xmlEscapeAttr(trimDecimalZeroes(FormatE4(q))), xmlEscapeAttr(trimDecimalZeroes(FormatE4(c))), xmlEscapeText(unit)))
 }
 
 func writeTaxDesc(buf *bytes.Buffer, indent, currency string, taxMinor int64, details []TaxDetail, lang, desc string) {
@@ -757,22 +925,52 @@ func writeTaxDesc(buf *bytes.Buffer, indent, currency string, taxMinor int64, de
 	buf.WriteString(indent + "</Tax>\n")
 }
 
+func writeInvoiceDetailOrderInfo(buf *bytes.Buffer, indent, orderID, orderDate, payloadRef, agreementID, invoiceID string) {
+	buf.WriteString(indent + "<InvoiceDetailOrderInfo>\n")
+	inner := indent + "  "
+	switch {
+	case orderID != "" && payloadRef != "":
+		writeOrderReference(buf, inner, orderID, orderDate, payloadRef)
+		if agreementID != "" {
+			buf.WriteString(fmt.Sprintf(`%s<MasterAgreementIDInfo agreementID="%s"/>`+"\n", inner, xmlEscapeAttr(agreementID)))
+		}
+	case orderID != "":
+		if agreementID != "" {
+			buf.WriteString(fmt.Sprintf(`%s<MasterAgreementIDInfo agreementID="%s"/>`+"\n", inner, xmlEscapeAttr(agreementID)))
+		}
+		attrs := fmt.Sprintf(`orderID="%s"`, xmlEscapeAttr(orderID))
+		if orderDate != "" {
+			attrs += fmt.Sprintf(` orderDate="%s"`, xmlEscapeAttr(orderDate))
+		}
+		buf.WriteString(inner + "<OrderIDInfo " + attrs + "/>\n")
+	case agreementID != "":
+		buf.WriteString(fmt.Sprintf(`%s<MasterAgreementIDInfo agreementID="%s"/>`+"\n", inner, xmlEscapeAttr(agreementID)))
+	default:
+		refID := strings.TrimSpace(invoiceID)
+		if refID == "" {
+			refID = "NON-PO"
+		}
+		buf.WriteString(fmt.Sprintf(`%s<SupplierOrderInfo orderID="%s"/>`+"\n", inner, xmlEscapeAttr(refID)))
+	}
+	buf.WriteString(indent + "</InvoiceDetailOrderInfo>\n")
+}
+
 func writeOrderReference(buf *bytes.Buffer, indent, orderID, orderDate, payloadRef string) {
 	attrs := fmt.Sprintf(`orderID="%s"`, xmlEscapeAttr(orderID))
 	if orderDate != "" {
 		attrs += fmt.Sprintf(` orderDate="%s"`, xmlEscapeAttr(orderDate))
 	}
-	if payloadRef != "" {
-		buf.WriteString(indent + "<OrderReference " + attrs + ">\n")
-		buf.WriteString(fmt.Sprintf(`%s  <DocumentReference payloadID="%s"/>`+"\n", indent, xmlEscapeAttr(payloadRef)))
-		buf.WriteString(indent + "</OrderReference>\n")
-	} else {
-		buf.WriteString(indent + "<OrderReference " + attrs + "/>\n")
-	}
+	buf.WriteString(indent + "<OrderReference " + attrs + ">\n")
+	buf.WriteString(fmt.Sprintf(`%s  <DocumentReference payloadID="%s"/>`+"\n", indent, xmlEscapeAttr(payloadRef)))
+	buf.WriteString(indent + "</OrderReference>\n")
 }
 
 func writeContact(buf *bytes.Buffer, indent string, c Contact, lang string) {
-	buf.WriteString(fmt.Sprintf(`%s<Contact role="%s">`+"\n", indent, xmlEscapeAttr(c.Role)))
+	if strings.TrimSpace(c.Role) != "" {
+		buf.WriteString(fmt.Sprintf(`%s<Contact role="%s">`+"\n", indent, xmlEscapeAttr(strings.TrimSpace(c.Role))))
+	} else {
+		buf.WriteString(indent + "<Contact>\n")
+	}
 	buf.WriteString(fmt.Sprintf(`%s  <Name xml:lang="%s">%s</Name>`+"\n", indent, xmlEscapeAttr(lang), xmlEscapeText(c.Name)))
 	if c.Address != nil {
 		writePostalAddress(buf, indent+"  ", c.Address, lang)

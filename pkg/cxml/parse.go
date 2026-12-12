@@ -255,8 +255,38 @@ func populateResponse(doc *Document, resp *xmlResponse) {
 	}
 	if resp.ProfileResponse != nil {
 		r.EffectiveAt = strings.TrimSpace(resp.ProfileResponse.EffectiveDate)
+		r.LastRefresh = strings.TrimSpace(resp.ProfileResponse.LastRefresh)
+		for _, tx := range resp.ProfileResponse.Transactions {
+			pt := ProfileTransaction{
+				RequestName: strings.TrimSpace(tx.RequestName),
+				URL:         strings.TrimSpace(tx.URL),
+			}
+			if len(tx.Options) > 0 {
+				pt.Options = make(map[string]string, len(tx.Options))
+				for _, opt := range tx.Options {
+					k := strings.TrimSpace(opt.Name)
+					if k != "" {
+						pt.Options[k] = strings.TrimSpace(opt.Value)
+					}
+				}
+			}
+			r.Transactions = append(r.Transactions, pt)
+		}
 	}
 	doc.Response = r
+}
+
+func mapCredentialMac(m *xmlCredentialMac) *CredentialMac {
+	if m == nil {
+		return nil
+	}
+	return &CredentialMac{
+		Type:           strings.TrimSpace(m.Type),
+		Algorithm:      strings.TrimSpace(m.Algorithm),
+		CreationDate:   strings.TrimSpace(m.CreationDate),
+		ExpirationDate: strings.TrimSpace(m.ExpirationDate),
+		Value:          strings.TrimSpace(m.Value),
+	}
 }
 
 func mapHeader(h *xmlHeader) Header {
@@ -268,24 +298,27 @@ func mapHeader(h *xmlHeader) Header {
 	}
 	for _, c := range h.From.Credentials {
 		out.FromCredentials = append(out.FromCredentials, Credential{
-			Domain:   strings.TrimSpace(c.Domain),
-			Type:     strings.TrimSpace(c.Type),
-			Identity: strings.TrimSpace(c.Identity),
+			Domain:        strings.TrimSpace(c.Domain),
+			Type:          strings.TrimSpace(c.Type),
+			Identity:      strings.TrimSpace(c.Identity),
+			CredentialMac: mapCredentialMac(c.CredentialMac),
 		})
 	}
 	for _, c := range h.To.Credentials {
 		out.ToCredentials = append(out.ToCredentials, Credential{
-			Domain:   strings.TrimSpace(c.Domain),
-			Type:     strings.TrimSpace(c.Type),
-			Identity: strings.TrimSpace(c.Identity),
+			Domain:        strings.TrimSpace(c.Domain),
+			Type:          strings.TrimSpace(c.Type),
+			Identity:      strings.TrimSpace(c.Identity),
+			CredentialMac: mapCredentialMac(c.CredentialMac),
 		})
 	}
 	for _, c := range h.Sender.Credentials {
 		out.SenderCredentials = append(out.SenderCredentials, Credential{
-			Domain:       strings.TrimSpace(c.Domain),
-			Type:         strings.TrimSpace(c.Type),
-			Identity:     strings.TrimSpace(c.Identity),
-			SharedSecret: strings.TrimSpace(c.SharedSecret),
+			Domain:        strings.TrimSpace(c.Domain),
+			Type:          strings.TrimSpace(c.Type),
+			Identity:      strings.TrimSpace(c.Identity),
+			SharedSecret:  strings.TrimSpace(c.SharedSecret),
+			CredentialMac: mapCredentialMac(c.CredentialMac),
 		})
 	}
 	return out
@@ -313,10 +346,11 @@ func mapPunchOutSetup(p *xmlPunchOutSetupRequest) *PunchOutSetup {
 	return out
 }
 
-func parsePriceBasisQuantity(pbq *xmlPriceBasisQuantity, diags *[]Diagnostic, line int, fieldPrefix string) (basisQtyE4, convFactorE4 int64, basisQtyStr string) {
+func parsePriceBasisQuantity(pbq *xmlPriceBasisQuantity, diags *[]Diagnostic, line int, fieldPrefix string) (basisQtyE4, convFactorE4 int64, basisQtyStr, basisUOM string) {
 	if pbq == nil {
-		return 0, 0, ""
+		return 0, 0, "", ""
 	}
+	basisUOM = strings.TrimSpace(pbq.UnitOfMeasure)
 	if rawQ := strings.TrimSpace(pbq.Quantity); rawQ != "" {
 		v, err := ParseDecimalE4(rawQ)
 		if err != nil {
@@ -362,7 +396,7 @@ func parsePriceBasisQuantity(pbq *xmlPriceBasisQuantity, diags *[]Diagnostic, li
 			convFactorE4 = v
 		}
 	}
-	return basisQtyE4, convFactorE4, basisQtyStr
+	return basisQtyE4, convFactorE4, basisQtyStr, basisUOM
 }
 
 func mapPunchOutOrderMessage(p *xmlPunchOutOrderMessage, opts ParseOptions) (*PunchOutOrder, []Diagnostic, error) {
@@ -442,7 +476,7 @@ func mapPunchOutOrderMessage(p *xmlPunchOutOrderMessage, opts ParseOptions) (*Pu
 			itemCur = currency
 		}
 		itemScale := CurrencyScale(itemCur)
-		basisQtyE4, convFactorE4, basisQtyStr := parsePriceBasisQuantity(it.ItemDetail.PriceBasisQty, &diags, lineNo, "ItemIn")
+		basisQtyE4, convFactorE4, basisQtyStr, basisUOM := parsePriceBasisQuantity(it.ItemDetail.PriceBasisQty, &diags, lineNo, "ItemIn")
 		priceVal := priceE4
 		if priceScale == 8 {
 			priceVal = priceE8
@@ -473,9 +507,10 @@ func mapPunchOutOrderMessage(p *xmlPunchOutOrderMessage, opts ParseOptions) (*Pu
 			UnitPriceE8:          priceE8,
 			UnitPriceE4:          priceE4,
 			UnitPrice:            priceDisp,
-			PriceBasisQuantityE4: basisQtyE4,
-			PriceBasisQuantity:   basisQtyStr,
-			ConversionFactorE4:   convFactorE4,
+			PriceBasisQuantityE4:    basisQtyE4,
+			PriceBasisQuantity:      basisQtyStr,
+			PriceBasisUnitOfMeasure: basisUOM,
+			ConversionFactorE4:      convFactorE4,
 			ComputedLineMinor:    lineMin,
 			ComputedLine:         FormatMinor(lineMin, itemCur),
 			Currency:             itemCur,
@@ -619,7 +654,7 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 			itemCur = currency
 		}
 		itemScale := CurrencyScale(itemCur)
-		basisQtyE4, convFactorE4, basisQtyStr := parsePriceBasisQuantity(it.ItemDetail.PriceBasisQty, &diags, lineNo, "ItemOut")
+		basisQtyE4, convFactorE4, basisQtyStr, basisUOM := parsePriceBasisQuantity(it.ItemDetail.PriceBasisQty, &diags, lineNo, "ItemOut")
 		priceVal := priceE4
 		if priceScale == 8 {
 			priceVal = priceE8
@@ -660,9 +695,10 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 			UnitPriceE8:           priceE8,
 			UnitPriceE4:           priceE4,
 			UnitPrice:             priceDisp,
-			PriceBasisQuantityE4:  basisQtyE4,
-			PriceBasisQuantity:    basisQtyStr,
-			ConversionFactorE4:    convFactorE4,
+			PriceBasisQuantityE4:    basisQtyE4,
+			PriceBasisQuantity:      basisQtyStr,
+			PriceBasisUnitOfMeasure: basisUOM,
+			ConversionFactorE4:      convFactorE4,
 			ComputedLineMinor:     lineMin,
 			ComputedLine:          FormatMinor(lineMin, itemCur),
 			Currency:              itemCur,
