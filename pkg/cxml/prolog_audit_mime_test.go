@@ -2,8 +2,13 @@ package cxml_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -364,5 +369,120 @@ func TestUTF16PrologDecoding(t *testing.T) {
 	}
 	if doc.PayloadID != "u16-1" || doc.DocType != cxml.DocProfileRequest {
 		t.Fatalf("unexpected parsed UTF-16 doc: %+v", doc)
+	}
+}
+
+func TestInspectPrologRejectsNULInSkippedSpans(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "nul_in_pi",
+			raw:  "<?xml version=\"1.0\"\x00?><cXML payloadID=\"1\" timestamp=\"2026-12-10T01:00:00Z\"><Request><ProfileRequest/></Request></cXML>",
+		},
+		{
+			name: "nul_in_comment",
+			raw:  "<!-- hello \x00 world --><cXML payloadID=\"1\" timestamp=\"2026-12-10T01:00:00Z\"><Request><ProfileRequest/></Request></cXML>",
+		},
+		{
+			name: "nul_in_cdata",
+			raw:  "<cXML payloadID=\"1\" timestamp=\"2026-12-10T01:00:00Z\"><Request><Comments><![CDATA[abc\x00def]]></Comments></Request></cXML>",
+		},
+		{
+			name: "nul_in_doctype",
+			raw:  "<!DOCTYPE cXML SYSTEM \"http://xml.cxml.org/schemas/cXML/1.2.061/cXML.dtd\x00\"><cXML payloadID=\"1\" timestamp=\"2026-12-10T01:00:00Z\"><Request><ProfileRequest/></Request></cXML>",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := cxml.InspectProlog([]byte(tc.raw)); !errors.Is(err, cxml.ErrMalformedXML) {
+				t.Fatalf("InspectProlog(%s) err = %v, want ErrMalformedXML", tc.name, err)
+			}
+		})
+	}
+}
+
+func build10MiBMultipartEnvelope(t testing.TB) (string, []byte, string) {
+	t.Helper()
+	const attSize = 10 << 20
+	att := bytes.Repeat([]byte{0x5A, 0xA5, 0x3C, 0xC3}, attSize/4)
+	wantSum := sha256.Sum256(att)
+	wantHex := hex.EncodeToString(wantSum[:])
+
+	const bnd = "nit660-10mib-boundary"
+	var body bytes.Buffer
+	body.Grow(attSize + 2048)
+	body.WriteString("--" + bnd + "\r\n")
+	body.WriteString("Content-Type: text/xml; charset=utf-8\r\n")
+	body.WriteString("Content-ID: <root@test>\r\n\r\n")
+	body.WriteString(seedOrderXML)
+	body.WriteString("\r\n--" + bnd + "\r\n")
+	body.WriteString("Content-Type: application/pdf\r\n")
+	body.WriteString("Content-ID: <big.pdf>\r\n")
+	body.WriteString("Content-Disposition: attachment; filename=\"big.pdf\"\r\n\r\n")
+	body.Write(att)
+	body.WriteString("\r\n--" + bnd + "--\r\n")
+
+	ct := fmt.Sprintf(`multipart/related; boundary=%q; type="text/xml"; start="<root@test>"`, bnd)
+	return ct, body.Bytes(), wantHex
+}
+
+func TestUnpackEnvelope10MiBBinaryAttachmentLowAllocs(t *testing.T) {
+	ct, body, wantHex := build10MiBMultipartEnvelope(t)
+
+	// Warm up once, then measure heap allocations for UnpackEnvelope.
+	env, err := cxml.UnpackEnvelope(ct, body)
+	if err != nil {
+		t.Fatalf("UnpackEnvelope: %v", err)
+	}
+	if len(env.Attachments) != 1 {
+		t.Fatalf("attachments=%d, want 1", len(env.Attachments))
+	}
+	if env.Attachments[0].SizeBytes != 10<<20 || env.Attachments[0].SHA256 != wantHex {
+		t.Fatalf("attachment mismatch: %+v want sha256=%s", env.Attachments[0], wantHex)
+	}
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	const iters = 5
+	for i := 0; i < iters; i++ {
+		e, uErr := cxml.UnpackEnvelope(ct, body)
+		if uErr != nil {
+			t.Fatal(uErr)
+		}
+		if e.Attachments[0].SHA256 != wantHex {
+			t.Fatal("sha256 mismatch")
+		}
+	}
+	runtime.ReadMemStats(&after)
+	allocPerCall := (after.TotalAlloc - before.TotalAlloc) / iters
+	if allocPerCall >= 1<<20 {
+		t.Fatalf("UnpackEnvelope allocated %d bytes/call for 10 MiB binary attachment, want < %d (1 MiB)", allocPerCall, 1<<20)
+	}
+	t.Logf("UnpackEnvelope 10 MiB attachment allocated %d bytes/call", allocPerCall)
+}
+
+func BenchmarkInspectProlog(b *testing.B) {
+	raw := []byte(seedInvoiceXML)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(raw)))
+	for i := 0; i < b.N; i++ {
+		if _, err := cxml.InspectProlog(raw); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkUnpackEnvelope10MiBAttachment(b *testing.B) {
+	ct, body, _ := build10MiBMultipartEnvelope(b)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(body)))
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := cxml.UnpackEnvelope(ct, body); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

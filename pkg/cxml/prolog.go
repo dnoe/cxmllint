@@ -68,93 +68,138 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 	if len(trimmed) == 0 {
 		return info, fmt.Errorf("%w: empty XML payload", ErrMalformedXML)
 	}
-	if bytes.IndexByte(trimmed, 0) >= 0 {
-		return info, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
-	}
 
-	// Scan <!DOCTYPE and DTD declarations outside PIs, comments, and post-root CDATA; disallow internal subsets.
+	// Single-pass byte scan: reject NUL bytes, inspect prolog/DTD/CDATA/comments/PIs,
+	// and validate XML entity & character references outside skipped spans.
 	doctypeCount := 0
 	rootStarted := false
 	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] != '<' {
+		if trimmed[i] == 0 {
+			return info, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
+		}
+		if trimmed[i] == '<' {
+			if bytes.HasPrefix(trimmed[i:], []byte("<?")) {
+				end := bytes.Index(trimmed[i+2:], []byte("?>"))
+				if end < 0 {
+					return info, fmt.Errorf("%w: unterminated processing instruction", ErrMalformedXML)
+				}
+				endPos := i + 2 + end + 2
+				if bytes.IndexByte(trimmed[i:endPos], 0) >= 0 {
+					return info, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
+				}
+				i = endPos - 1
+				continue
+			}
+			if bytes.HasPrefix(trimmed[i:], []byte("<!--")) {
+				end := bytes.Index(trimmed[i+4:], []byte("-->"))
+				if end < 0 {
+					return info, fmt.Errorf("%w: unterminated XML comment", ErrMalformedXML)
+				}
+				endPos := i + 4 + end + 3
+				if bytes.IndexByte(trimmed[i:endPos], 0) >= 0 {
+					return info, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
+				}
+				i = endPos - 1
+				continue
+			}
+			if bytes.HasPrefix(trimmed[i:], []byte("<![CDATA[")) {
+				if !rootStarted {
+					return info, fmt.Errorf("%w: CDATA section not permitted before root element", ErrDTDProhibited)
+				}
+				end := bytes.Index(trimmed[i+9:], []byte("]]>"))
+				if end < 0 {
+					return info, fmt.Errorf("%w: unterminated CDATA section", ErrMalformedXML)
+				}
+				endPos := i + 9 + end + 3
+				if bytes.IndexByte(trimmed[i:endPos], 0) >= 0 {
+					return info, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
+				}
+				i = endPos - 1
+				continue
+			}
+			for _, forbidden := range [][]byte{
+				[]byte("<!entity"),
+				[]byte("<!element"),
+				[]byte("<!attlist"),
+				[]byte("<!notation"),
+			} {
+				if hasPrefixASCIIFold(trimmed[i:], forbidden) {
+					return info, fmt.Errorf("%w: prohibited DTD declaration %q", ErrDTDProhibited, string(forbidden))
+				}
+			}
+			if hasPrefixASCIIFold(trimmed[i:], []byte("<!doctype")) {
+				doctypeCount++
+				if doctypeCount > 1 {
+					return info, fmt.Errorf("%w: multiple DOCTYPE declarations", ErrDTDProhibited)
+				}
+				endIdx, hasSubset, ok := scanDirectiveEnd(trimmed[i:])
+				if !ok {
+					return info, fmt.Errorf("%w: unterminated DOCTYPE declaration", ErrDTDProhibited)
+				}
+				if hasSubset {
+					return info, fmt.Errorf("%w: internal DTD subset '[' is prohibited", ErrDTDProhibited)
+				}
+				endPos := i + endIdx + 1
+				if bytes.IndexByte(trimmed[i:endPos], 0) >= 0 {
+					return info, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
+				}
+				decl := string(trimmed[i:endPos])
+				m := cxmlDoctypeRe.FindStringSubmatch(decl)
+				if m == nil {
+					return info, fmt.Errorf("%w: non-canonical DOCTYPE declaration", ErrDTDProhibited)
+				}
+				uri := m[1]
+				if uri == "" {
+					uri = m[2]
+				}
+				uriMatch := cxmlDTDURIRe.FindStringSubmatch(uri)
+				if uriMatch == nil {
+					return info, fmt.Errorf("%w: non-cXML DTD URI %q", ErrDTDProhibited, uri)
+				}
+				info.HasDoctype = true
+				info.DTDVersion = uriMatch[1]
+				info.DTDFile = uriMatch[2] + ".dtd"
+				i = endPos - 1
+				continue
+			}
+			if i+1 < len(trimmed) && (isASCIIAlpha(trimmed[i+1]) || trimmed[i+1] == '_' || trimmed[i+1] == ':') {
+				rootStarted = true
+			}
 			continue
 		}
-		if bytes.HasPrefix(trimmed[i:], []byte("<?")) {
-			end := bytes.Index(trimmed[i+2:], []byte("?>"))
-			if end < 0 {
-				return info, fmt.Errorf("%w: unterminated processing instruction", ErrMalformedXML)
-			}
-			i += 2 + end + 1
+		if trimmed[i] != '&' {
 			continue
 		}
-		if bytes.HasPrefix(trimmed[i:], []byte("<!--")) {
-			end := bytes.Index(trimmed[i+4:], []byte("-->"))
-			if end < 0 {
-				return info, fmt.Errorf("%w: unterminated XML comment", ErrMalformedXML)
-			}
-			i += 4 + end + 2
+		semi := bytes.IndexByte(trimmed[i+1:], ';')
+		if semi < 0 || semi > 32 {
+			return info, fmt.Errorf("%w: malformed entity reference", ErrMalformedXML)
+		}
+		refBytes := trimmed[i+1 : i+1+semi]
+		switch string(refBytes) {
+		case "amp", "lt", "gt", "quot", "apos":
+			i += semi + 1
 			continue
 		}
-		if bytes.HasPrefix(trimmed[i:], []byte("<![CDATA[")) {
-			if !rootStarted {
-				return info, fmt.Errorf("%w: CDATA section not permitted before root element", ErrDTDProhibited)
+		ref := string(refBytes)
+		if strings.HasPrefix(ref, "#x") || strings.HasPrefix(ref, "#X") {
+			hexPart := ref[2:]
+			if len(hexPart) == 0 || len(hexPart) > 6 || !isHexDigits(hexPart) {
+				return info, fmt.Errorf("%w: invalid hex character reference &%s;", ErrMalformedXML, ref)
 			}
-			end := bytes.Index(trimmed[i+9:], []byte("]]>"))
-			if end < 0 {
-				return info, fmt.Errorf("%w: unterminated CDATA section", ErrMalformedXML)
-			}
-			i += 9 + end + 2
+			i += semi + 1
 			continue
 		}
-		for _, forbidden := range [][]byte{
-			[]byte("<!entity"),
-			[]byte("<!element"),
-			[]byte("<!attlist"),
-			[]byte("<!notation"),
-		} {
-			if hasPrefixASCIIFold(trimmed[i:], forbidden) {
-				return info, fmt.Errorf("%w: prohibited DTD declaration %q", ErrDTDProhibited, string(forbidden))
+		if strings.HasPrefix(ref, "#") {
+			decPart := ref[1:]
+			if len(decPart) == 0 || len(decPart) > 7 || !isDecDigits(decPart) {
+				return info, fmt.Errorf("%w: invalid decimal character reference &%s;", ErrMalformedXML, ref)
 			}
-		}
-		if hasPrefixASCIIFold(trimmed[i:], []byte("<!doctype")) {
-			doctypeCount++
-			if doctypeCount > 1 {
-				return info, fmt.Errorf("%w: multiple DOCTYPE declarations", ErrDTDProhibited)
-			}
-			endIdx, hasSubset, ok := scanDirectiveEnd(trimmed[i:])
-			if !ok {
-				return info, fmt.Errorf("%w: unterminated DOCTYPE declaration", ErrDTDProhibited)
-			}
-			if hasSubset {
-				return info, fmt.Errorf("%w: internal DTD subset '[' is prohibited", ErrDTDProhibited)
-			}
-			decl := string(trimmed[i : i+endIdx+1])
-			m := cxmlDoctypeRe.FindStringSubmatch(decl)
-			if m == nil {
-				return info, fmt.Errorf("%w: non-canonical DOCTYPE declaration", ErrDTDProhibited)
-			}
-			uri := m[1]
-			if uri == "" {
-				uri = m[2]
-			}
-			uriMatch := cxmlDTDURIRe.FindStringSubmatch(uri)
-			if uriMatch == nil {
-				return info, fmt.Errorf("%w: non-cXML DTD URI %q", ErrDTDProhibited, uri)
-			}
-			info.HasDoctype = true
-			info.DTDVersion = uriMatch[1]
-			info.DTDFile = uriMatch[2] + ".dtd"
-			i += endIdx
+			i += semi + 1
 			continue
 		}
-		if i+1 < len(trimmed) && (isASCIIAlpha(trimmed[i+1]) || trimmed[i+1] == '_' || trimmed[i+1] == ':') {
-			rootStarted = true
-		}
+		return info, fmt.Errorf("%w: undeclared custom XML entity &%s;", ErrDTDProhibited, ref)
 	}
 
-	if err := checkEntityReferences(trimmed); err != nil {
-		return info, err
-	}
 	if err := checkStructureBounds(trimmed); err != nil {
 		return info, err
 	}
@@ -185,75 +230,6 @@ func scanDirectiveEnd(b []byte) (endIdx int, hasInternalSubset bool, ok bool) {
 		}
 	}
 	return 0, false, false
-}
-
-func checkEntityReferences(b []byte) error {
-	rootStarted := false
-	for i := 0; i < len(b); i++ {
-		if b[i] == '<' {
-			if bytes.HasPrefix(b[i:], []byte("<?")) {
-				end := bytes.Index(b[i+2:], []byte("?>"))
-				if end < 0 {
-					return fmt.Errorf("%w: unterminated processing instruction", ErrMalformedXML)
-				}
-				i += 2 + end + 1
-				continue
-			}
-			if bytes.HasPrefix(b[i:], []byte("<!--")) {
-				end := bytes.Index(b[i+4:], []byte("-->"))
-				if end < 0 {
-					return fmt.Errorf("%w: unterminated XML comment", ErrMalformedXML)
-				}
-				i += 4 + end + 2
-				continue
-			}
-			if bytes.HasPrefix(b[i:], []byte("<![CDATA[")) {
-				if !rootStarted {
-					return fmt.Errorf("%w: CDATA section not permitted before root element", ErrDTDProhibited)
-				}
-				end := bytes.Index(b[i+9:], []byte("]]>"))
-				if end < 0 {
-					return fmt.Errorf("%w: unterminated CDATA section", ErrMalformedXML)
-				}
-				i += 9 + end + 2
-				continue
-			}
-			if i+1 < len(b) && (isASCIIAlpha(b[i+1]) || b[i+1] == '_' || b[i+1] == ':') {
-				rootStarted = true
-			}
-		}
-		if b[i] != '&' {
-			continue
-		}
-		semi := bytes.IndexByte(b[i+1:], ';')
-		if semi < 0 || semi > 32 {
-			return fmt.Errorf("%w: malformed entity reference", ErrMalformedXML)
-		}
-		ref := string(b[i+1 : i+1+semi])
-		switch ref {
-		case "amp", "lt", "gt", "quot", "apos":
-			i += semi + 1
-			continue
-		}
-		if strings.HasPrefix(ref, "#x") || strings.HasPrefix(ref, "#X") {
-			hexPart := ref[2:]
-			if len(hexPart) == 0 || len(hexPart) > 6 || !isHexDigits(hexPart) {
-				return fmt.Errorf("%w: invalid hex character reference &%s;", ErrMalformedXML, ref)
-			}
-			i += semi + 1
-			continue
-		}
-		if strings.HasPrefix(ref, "#") {
-			decPart := ref[1:]
-			if len(decPart) == 0 || len(decPart) > 7 || !isDecDigits(decPart) {
-				return fmt.Errorf("%w: invalid decimal character reference &%s;", ErrMalformedXML, ref)
-			}
-			i += semi + 1
-			continue
-		}
-		return fmt.Errorf("%w: undeclared custom XML entity &%s;", ErrDTDProhibited, ref)
-	}
-	return nil
 }
 
 func checkStructureBounds(b []byte) error {
@@ -509,26 +485,6 @@ func hasPrefixASCIIFold(s, prefix []byte) bool {
 		}
 	}
 	return true
-}
-
-// containsTagASCIIFold checks for tag prefixes (e.g. "<!entity") without allocating a full lowercased copy.
-func containsTagASCIIFold(s, tagPrefix []byte) bool {
-	if len(tagPrefix) == 0 || len(s) < len(tagPrefix) {
-		return false
-	}
-	lead := tagPrefix[0]
-	for pos := 0; pos <= len(s)-len(tagPrefix); {
-		idx := bytes.IndexByte(s[pos:], lead)
-		if idx < 0 {
-			return false
-		}
-		pos += idx
-		if hasPrefixASCIIFold(s[pos:], tagPrefix) {
-			return true
-		}
-		pos++
-	}
-	return false
 }
 
 func isASCIIAlpha(c byte) bool {

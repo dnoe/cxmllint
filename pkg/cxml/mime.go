@@ -87,21 +87,6 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 			return nil, fmt.Errorf("%w: exceeds maximum %d MIME parts", ErrInvalidMultipart, MaxMIMEParts)
 		}
 
-		var partReader io.Reader = io.LimitReader(part, int64(MaxPartBytes)*2)
-		if strings.EqualFold(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")), "base64") {
-			partReader = base64.NewDecoder(base64.StdEncoding, &whitespaceStripReader{r: partReader})
-		}
-		data, readErr := io.ReadAll(io.LimitReader(partReader, MaxPartBytes+1))
-		_ = part.Close()
-		if readErr != nil {
-			clear(data)
-			return nil, fmt.Errorf("%w: reading part payload: %v", ErrInvalidMultipart, readErr)
-		}
-		if len(data) > MaxPartBytes {
-			clear(data)
-			return nil, fmt.Errorf("%w: MIME part exceeds %d bytes", ErrTooLarge, MaxPartBytes)
-		}
-
 		partCT := strings.TrimSpace(part.Header.Get("Content-Type"))
 		partMedia := "application/octet-stream"
 		if partCT != "" {
@@ -121,14 +106,55 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 
 		isXMLPart := partMedia == "text/xml" || partMedia == "application/xml" || strings.HasSuffix(partMedia, "+xml")
 		isRootCandidate := env.XMLBytes == nil && ((startCID != "" && cid == startCID) || (startCID == "" && isXMLPart))
+
+		var partReader io.Reader = io.LimitReader(part, int64(MaxPartBytes)*2)
+		if strings.EqualFold(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")), "base64") {
+			partReader = base64.NewDecoder(base64.StdEncoding, &whitespaceStripReader{r: partReader})
+		}
+
 		if isRootCandidate {
+			data, readErr := io.ReadAll(io.LimitReader(partReader, MaxPartBytes+1))
+			_ = part.Close()
+			if readErr != nil {
+				clear(data)
+				return nil, fmt.Errorf("%w: reading part payload: %v", ErrInvalidMultipart, readErr)
+			}
+			if len(data) > MaxPartBytes {
+				clear(data)
+				return nil, fmt.Errorf("%w: MIME part exceeds %d bytes", ErrTooLarge, MaxPartBytes)
+			}
 			env.XMLBytes = data
 			continue
 		}
 
-		sum := sha256.Sum256(data)
-		size := int64(len(data))
-		clear(data) // zero volatile attachment bytes immediately
+		h := sha256.New()
+		var buf [4096]byte
+		var size int64
+		limited := io.LimitReader(partReader, MaxPartBytes+1)
+		for {
+			n, readErr := limited.Read(buf[:])
+			if n > 0 {
+				h.Write(buf[:n])
+				size += int64(n)
+			}
+			if size > MaxPartBytes {
+				clear(buf[:])
+				_ = part.Close()
+				return nil, fmt.Errorf("%w: MIME part exceeds %d bytes", ErrTooLarge, MaxPartBytes)
+			}
+			if readErr == io.EOF {
+				break
+			}
+			if readErr != nil {
+				clear(buf[:])
+				_ = part.Close()
+				return nil, fmt.Errorf("%w: reading part payload: %v", ErrInvalidMultipart, readErr)
+			}
+		}
+		clear(buf[:]) // zero volatile attachment bytes immediately
+		_ = part.Close()
+		var sum [sha256.Size]byte
+		h.Sum(sum[:0])
 		env.Attachments = append(env.Attachments, Attachment{
 			ContentID:   cid,
 			Filename:    fname,
