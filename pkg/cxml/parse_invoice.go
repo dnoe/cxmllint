@@ -324,6 +324,7 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 			OrderID:         ordID,
 			OrderDate:       ordDate,
 			OrderPayloadRef: ordPayloadRef,
+			AgreementID:     agreeID,
 			Items:           orderItems,
 		})
 	}
@@ -342,8 +343,11 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		}
 	}
 	repSumSub, _ := parseMoneyOrWarn(sum.SubtotalAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.SubtotalAmount", &diags)
+	isDelete := strings.EqualFold(operation, "delete")
 	if (len(inv.HeaderOrders) > 0 || strings.EqualFold(strings.TrimSpace(hdr.HeaderIndicator.IsHeaderInvoice), "yes")) && len(out.Items) == 0 {
 		out.IsHeaderLevel = true
+		computedSub = repSumSub
+	} else if isDelete && len(out.Items) == 0 {
 		computedSub = repSumSub
 	}
 
@@ -361,10 +365,14 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 	if sum.SpecialHandlingAmount != nil {
 		handMin, _ = parseMoneyOrWarn(sum.SpecialHandlingAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.SpecialHandlingAmount", &diags)
 	}
+	discBase := repSumSub
+	if discBase == 0 {
+		discBase = computedSub
+	}
 	if sum.InvoiceDetailDiscount != nil {
-		discMin = parseDiscountAmountOrPct(sum.InvoiceDetailDiscount, computedSub, currency, 0, "InvoiceDetailSummary.InvoiceDetailDiscount", opts.Rounding, &diags)
+		discMin = parseDiscountAmountOrPct(sum.InvoiceDetailDiscount, discBase, currency, 0, "InvoiceDetailSummary.InvoiceDetailDiscount", opts.Rounding, &diags)
 	} else if sum.Discount != nil {
-		discMin = parseDiscountAmountOrPct(sum.Discount, computedSub, currency, 0, "InvoiceDetailSummary.Discount", opts.Rounding, &diags)
+		discMin = parseDiscountAmountOrPct(sum.Discount, discBase, currency, 0, "InvoiceDetailSummary.Discount", opts.Rounding, &diags)
 	}
 	if sum.DepositAmount != nil {
 		depMin, _ = parseMoneyOrWarn(sum.DepositAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.DepositAmount", &diags)

@@ -391,6 +391,7 @@ type InvoiceOrder struct {
 	OrderID         string        `json:"order_id,omitempty"`
 	OrderDate       string        `json:"order_date,omitempty"`
 	OrderPayloadRef string        `json:"order_payload_id,omitempty"`
+	AgreementID     string        `json:"agreement_id,omitempty"`
 	Items           []InvoiceItem `json:"items"`
 }
 

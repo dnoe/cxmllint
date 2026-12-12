@@ -26,6 +26,10 @@ func ParseEnvelope(contentType string, body []byte, opts ParseOptions) (*Documen
 		return nil, err
 	}
 	doc.Attachments = env.Attachments
+	if cidDiags := validateCIDReferences(env.XMLBytes, env.Attachments); len(cidDiags) > 0 {
+		doc.ParseDiagnostics = append(doc.ParseDiagnostics, cidDiags...)
+		doc.Diagnostics = append(doc.Diagnostics, cidDiags...)
+	}
 	return doc, nil
 }
 
@@ -49,11 +53,15 @@ func Parse(raw []byte, opts ParseOptions) (*Document, error) {
 		opts.Rounding = RoundingHalfUp
 	}
 
+	dtdVersion := prolog.DTDVersion
+	if dtdVersion == "" {
+		dtdVersion = strings.TrimSpace(root.Version)
+	}
 	doc := &Document{
 		PayloadID:  strings.TrimSpace(root.PayloadID),
 		Timestamp:  strings.TrimSpace(root.Timestamp),
 		Lang:       strings.TrimSpace(root.Lang),
-		DTDVersion: prolog.DTDVersion,
+		DTDVersion: dtdVersion,
 		DTDFile:    prolog.DTDFile,
 		Header:     mapHeader(root.Header),
 	}
@@ -732,7 +740,8 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 	}
 	out.ComputedTotalMin = totalMin
 	out.ComputedTotal = FormatMinor(out.ComputedTotalMin, currency)
-	out.Reconciled = !hasOverflow && out.ReportedTotalMin == out.ComputedTotalMin
+	isDelete := strings.EqualFold(out.Type, "delete")
+	out.Reconciled = !hasOverflow && (out.ReportedTotalMin == out.ComputedTotalMin || (isDelete && (len(out.Items) == 0 || out.ReportedTotalMin == 0)))
 	return out, diags, nil
 }
 

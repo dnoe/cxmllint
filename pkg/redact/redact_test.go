@@ -2,10 +2,12 @@ package redact_test
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/xml"
 	"os/exec"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/dnoe/cxmllint/pkg/cxml"
 	"github.com/dnoe/cxmllint/pkg/redact"
@@ -152,5 +154,87 @@ func TestRedactStripsPunchOutURLTokens(t *testing.T) {
 	}
 	if !strings.Contains(redStr, "https://buyer.example.com/punchout") || !strings.Contains(redStr, "https://supp.example.com/setup") {
 		t.Fatalf("expected stripped return URLs in output:\n%s", redStr)
+	}
+}
+
+func TestRedactPreservesDTDCharsetAndSplits(t *testing.T) {
+	// ISO-8859-1 InvoiceDetail.dtd + inline XML comment splitting <SharedSecret>
+	latin1Prefix := "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n" +
+		"<!DOCTYPE cXML SYSTEM \"http://xml.cxml.org/schemas/cXML/1.2.061/InvoiceDetail.dtd\">\n" +
+		"<cXML payloadID=\"iso-1\" timestamp=\"2026-12-10T01:00:00Z\">\n" +
+		"  <Header>\n" +
+		"    <From><Credential domain=\"NetworkId\"><Identity>AN01000001234</Identity></Credential></From>\n" +
+		"    <To><Credential domain=\"NetworkId\"><Identity>AN01000009999</Identity></Credential></To>\n" +
+		"    <Sender><Credential domain=\"NetworkId\"><Identity>AN01000001234</Identity><SharedSecret>sec<!--c-->ret</SharedSecret></Credential></Sender>\n" +
+		"  </Header>\n" +
+		"  <Request deploymentMode=\"production\">\n" +
+		"    <InvoiceDetailRequest>\n" +
+		"      <InvoiceDetailRequestHeader invoiceID=\"INV-ISO\" purpose=\"standard\" operation=\"new\" invoiceDate=\"2026-12-10\">\n" +
+		"        <InvoiceDetailHeaderIndicator/>\n" +
+		"        <InvoiceDetailLineIndicator/>\n" +
+		"      </InvoiceDetailRequestHeader>\n" +
+		"      <InvoiceDetailOrder>\n" +
+		"        <InvoiceDetailOrderInfo><OrderReference orderID=\"PO-1\"/></InvoiceDetailOrderInfo>\n" +
+		"        <InvoiceDetailItem invoiceLineNumber=\"1\" quantity=\"1\">\n" +
+		"          <UnitOfMeasure>EA</UnitOfMeasure>\n" +
+		"          <UnitPrice><Money currency=\"USD\">10.00</Money></UnitPrice>\n" +
+		"          <InvoiceDetailItemReference lineNumber=\"1\"><ItemID><SupplierPartID>P1</SupplierPartID></ItemID><Description xml:lang=\"en\">Caf"
+	latin1Suffix := " Beans</Description></InvoiceDetailItemReference>\n" +
+		"          <SubtotalAmount><Money currency=\"USD\">10.00</Money></SubtotalAmount>\n" +
+		"        </InvoiceDetailItem>\n" +
+		"      </InvoiceDetailOrder>\n" +
+		"      <InvoiceDetailSummary>\n" +
+		"        <SubtotalAmount><Money currency=\"USD\">10.00</Money></SubtotalAmount>\n" +
+		"        <Tax><Money currency=\"USD\">0.00</Money></Tax>\n" +
+		"        <NetAmount><Money currency=\"USD\">10.00</Money></NetAmount>\n" +
+		"      </InvoiceDetailSummary>\n" +
+		"    </InvoiceDetailRequest>\n" +
+		"  </Request>\n" +
+		"</cXML>\n"
+	raw := append([]byte(latin1Prefix), 0xE9) // 'é' in ISO-8859-1
+	raw = append(raw, []byte(latin1Suffix)...)
+
+	red, sum, err := redact.Redact(raw, "salt1")
+	if err != nil {
+		t.Fatalf("Redact ISO-8859-1 failed: %v", err)
+	}
+	s := string(red)
+	if !strings.Contains(s, "InvoiceDetail.dtd") {
+		t.Fatalf("expected preserved InvoiceDetail.dtd, got:\n%s", s)
+	}
+	if !strings.Contains(s, "Café Beans") {
+		t.Fatalf("expected decoded ISO-8859-1 description, got:\n%s", s)
+	}
+	if sum.SharedSecretsMasked != 1 {
+		t.Fatalf("SharedSecretsMasked=%d, want 1 (split comment should coalesce)", sum.SharedSecretsMasked)
+	}
+	if strings.Contains(s, "REDACTED-SECRETREDACTED-SECRET") {
+		t.Fatalf("double-redacted split secret:\n%s", s)
+	}
+
+	// UTF-16 LE BOM InvoiceDetail.dtd redaction preserves DOCTYPE and masks SharedSecret.
+	utf16Src := "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n" +
+		"<!DOCTYPE cXML SYSTEM \"http://xml.cxml.org/schemas/cXML/1.2.061/InvoiceDetail.dtd\">\n" +
+		"<cXML payloadID=\"u16-r\" timestamp=\"2026-12-10T01:00:00Z\">\n" +
+		"  <Header>\n" +
+		"    <From><Credential domain=\"NetworkId\"><Identity>AN01000001234</Identity></Credential></From>\n" +
+		"    <To><Credential domain=\"NetworkId\"><Identity>AN01000009999</Identity></Credential></To>\n" +
+		"    <Sender><Credential domain=\"NetworkId\"><Identity>AN01000001234</Identity><SharedSecret>UTF16SECRET!</SharedSecret></Credential></Sender>\n" +
+		"  </Header>\n" +
+		"  <Request><ProfileRequest/></Request>\n" +
+		"</cXML>\n"
+	u16Units := utf16.Encode([]rune(utf16Src))
+	var u16Buf bytes.Buffer
+	u16Buf.Write([]byte{0xFF, 0xFE})
+	for _, u := range u16Units {
+		_ = binary.Write(&u16Buf, binary.LittleEndian, u)
+	}
+	red16, sum16, err := redact.Redact(u16Buf.Bytes(), "salt-u16")
+	if err != nil {
+		t.Fatalf("Redact UTF-16 LE BOM failed: %v", err)
+	}
+	s16 := string(red16)
+	if !strings.Contains(s16, "InvoiceDetail.dtd") || strings.Contains(s16, "UTF16SECRET!") || sum16.SharedSecretsMasked != 1 {
+		t.Fatalf("unexpected UTF-16 Redact result: sum=%+v xml:\n%s", sum16, s16)
 	}
 }

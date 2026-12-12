@@ -32,6 +32,7 @@ type CartItem struct {
 	LongText     string `json:"long_text,omitempty"`
 	QuantityE4   int64  `json:"quantity_e4"`
 	Quantity     string `json:"quantity"`
+	UnitPriceE8  int64  `json:"-"`
 	UnitPriceE4  int64  `json:"unit_price_e4"`
 	UnitPrice    string `json:"unit_price"`
 	PriceUnit    int    `json:"price_unit,omitempty"`
@@ -180,7 +181,11 @@ func MarshalCartForm(hookURL string, items []CartItem, version string) (string, 
 		addField(fmt.Sprintf("NEW_ITEM-DESCRIPTION[%d]", n), desc)
 		addField(fmt.Sprintf("NEW_ITEM-QUANTITY[%d]", n), trimZeroes(cxml.FormatE4(it.QuantityE4)))
 		addField(fmt.Sprintf("NEW_ITEM-UNIT[%d]", n), unit)
-		addField(fmt.Sprintf("NEW_ITEM-PRICE[%d]", n), trimPriceMin2(cxml.FormatE4(it.UnitPriceE4)))
+		priceStr := cxml.FormatE4(it.UnitPriceE4)
+		if it.UnitPriceE8 != 0 {
+			priceStr = cxml.FormatE8OrE4(it.UnitPriceE8)
+		}
+		addField(fmt.Sprintf("NEW_ITEM-PRICE[%d]", n), trimPriceMin2(priceStr))
 		addField(fmt.Sprintf("NEW_ITEM-PRICEUNIT[%d]", n), strconv.Itoa(priceUnit))
 		addField(fmt.Sprintf("NEW_ITEM-CURRENCY[%d]", n), cur)
 		if it.VendorMat != "" {

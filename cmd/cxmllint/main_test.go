@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -100,6 +102,46 @@ func TestCLIAndMCP(t *testing.T) {
 	apiCode := run([]string{"parse", "--api", "--endpoint", "http://api.cxmlhook.dev"}, strings.NewReader("<cXML/>"), &apiOut, &apiErr, &http.Client{})
 	if apiCode != 2 || !strings.Contains(apiErr.String(), "non-HTTPS") {
 		t.Fatalf("expected non-HTTPS rejection (code=2), got code=%d stderr=%s", apiCode, apiErr.String())
+	}
+
+	// 4. MCP ping and >16 MiB oversized line recovery.
+	oversized := strings.Repeat("A", (16<<20)+128)
+	mcpIn := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n" +
+		oversized + "\n" +
+		"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"
+	var mcpOut, mcpErr bytes.Buffer
+	mcpCode := run([]string{"mcp"}, strings.NewReader(mcpIn), &mcpOut, &mcpErr, &http.Client{})
+	if mcpCode != 0 {
+		t.Fatalf("mcp recovery exit=%d stderr=%s", mcpCode, mcpErr.String())
+	}
+	mcpLines := strings.Split(strings.TrimSpace(mcpOut.String()), "\n")
+	if len(mcpLines) != 3 {
+		t.Fatalf("expected 3 MCP responses after oversized line recovery, got %d:\n%s", len(mcpLines), mcpOut.String())
+	}
+	if !strings.Contains(mcpLines[0], `"id":1`) || !strings.Contains(mcpLines[0], `"result":{}`) {
+		t.Fatalf("unexpected ping response: %s", mcpLines[0])
+	}
+	if !strings.Contains(mcpLines[1], `-32600`) {
+		t.Fatalf("expected -32600 oversized error response, got: %s", mcpLines[1])
+	}
+	if !strings.Contains(mcpLines[2], `"id":2`) || !strings.Contains(mcpLines[2], `"result":{}`) {
+		t.Fatalf("expected ping 2 to succeed after oversized frame, got: %s", mcpLines[2])
+	}
+
+	// 5. parse --api --content-type forwards multipart Content-Type header.
+	var gotCT string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCT = r.Header.Get("Content-Type")
+		_, _ = io.Copy(io.Discard, r.Body)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer ts.Close()
+	apiOut.Reset()
+	apiErr.Reset()
+	ctVal := `multipart/related; boundary="b1"`
+	apiCode = run([]string{"parse", "--api", "--endpoint", ts.URL, "--content-type", ctVal}, strings.NewReader("--b1--"), &apiOut, &apiErr, ts.Client())
+	if apiCode != 0 || gotCT != ctVal {
+		t.Fatalf("parse --api --content-type failed: code=%d gotCT=%q stderr=%s", apiCode, gotCT, apiErr.String())
 	}
 }
 

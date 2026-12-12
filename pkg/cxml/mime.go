@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/url"
 	"path/filepath"
 	"strings"
 )
@@ -64,6 +66,9 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 	}
 
 	startCID := strings.Trim(strings.TrimSpace(params["start"]), "<>")
+	if len(startCID) >= 4 && strings.EqualFold(startCID[:4], "cid:") {
+		startCID = strings.Trim(strings.TrimSpace(startCID[4:]), "<>")
+	}
 	mr := multipart.NewReader(bytes.NewReader(body), boundary)
 
 	env := &Envelope{}
@@ -84,7 +89,7 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 
 		var partReader io.Reader = io.LimitReader(part, int64(MaxPartBytes)*2)
 		if strings.EqualFold(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")), "base64") {
-			partReader = base64.NewDecoder(base64.StdEncoding, partReader)
+			partReader = base64.NewDecoder(base64.StdEncoding, &whitespaceStripReader{r: partReader})
 		}
 		data, readErr := io.ReadAll(io.LimitReader(partReader, MaxPartBytes+1))
 		_ = part.Close()
@@ -175,6 +180,7 @@ func MarshalMultipartRelated(cxmlBytes []byte, attachments []MultipartPart) (con
 	rootHdr := make(map[string][]string)
 	rootHdr["Content-Type"] = []string{"text/xml; charset=utf-8"}
 	rootHdr["Content-ID"] = []string{"<" + rootCID + ">"}
+	rootHdr["Content-Transfer-Encoding"] = []string{"8bit"}
 	w, err := mw.CreatePart(rootHdr)
 	if err != nil {
 		return "", nil, err
@@ -216,12 +222,13 @@ func MarshalMultipartRelated(cxmlBytes []byte, attachments []MultipartPart) (con
 				hdr["Content-Disposition"] = []string{mime.FormatMediaType("attachment", map[string]string{"filename": cleanName})}
 			}
 		}
+		hdr["Content-Transfer-Encoding"] = []string{"base64"}
 		pw, pErr := mw.CreatePart(hdr)
 		if pErr != nil {
 			return "", nil, pErr
 		}
-		if _, wErr := pw.Write(att.Body); wErr != nil {
-			return "", nil, wErr
+		if err := writeWrappedBase64(pw, att.Body); err != nil {
+			return "", nil, err
 		}
 	}
 	if err := mw.Close(); err != nil {
@@ -237,4 +244,122 @@ type MultipartPart struct {
 	Filename    string
 	ContentType string
 	Body        []byte
+}
+
+// whitespaceStripReader strips RFC 2045 whitespace (' ', '\t', '\r', '\n') from base64 MIME streams.
+type whitespaceStripReader struct {
+	r io.Reader
+}
+
+func (w *whitespaceStripReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	n, err := w.r.Read(p)
+	if n > 0 {
+		out := 0
+		for i := 0; i < n; i++ {
+			c := p[i]
+			if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+				continue
+			}
+			p[out] = c
+			out++
+		}
+		n = out
+	}
+	return n, err
+}
+
+func writeWrappedBase64(w io.Writer, raw []byte) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	for i := 0; i < len(encoded); i += 76 {
+		end := i + 76
+		if end > len(encoded) {
+			end = len(encoded)
+		}
+		if _, err := io.WriteString(w, encoded[i:end]+"\r\n"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func normalizeContentID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 4 && strings.EqualFold(s[:4], "cid:") {
+		s = strings.TrimSpace(s[4:])
+	}
+	s = strings.Trim(s, "<>")
+	if unesc, err := url.PathUnescape(s); err == nil && unesc != "" {
+		s = unesc
+	}
+	return strings.TrimSpace(s)
+}
+
+func validateCIDReferences(xmlBytes []byte, attachments []Attachment) []Diagnostic {
+	if len(xmlBytes) == 0 {
+		return nil
+	}
+	present := make(map[string]bool, len(attachments)*2)
+	for _, att := range attachments {
+		if cid := strings.Trim(strings.TrimSpace(att.ContentID), "<>"); cid != "" {
+			present[cid] = true
+			present[normalizeContentID(cid)] = true
+		}
+	}
+
+	dec := xml.NewDecoder(bytes.NewReader(xmlBytes))
+	dec.Strict = true
+	dec.Entity = map[string]string{}
+	dec.CharsetReader = cxmlCharsetReader
+
+	var diags []Diagnostic
+	seenMissing := make(map[string]bool)
+	inURL := false
+	var urlBuf strings.Builder
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if t.Name.Local == "URL" {
+				inURL = true
+				urlBuf.Reset()
+			} else if inURL {
+				inURL = false
+				urlBuf.Reset()
+			}
+		case xml.CharData:
+			if inURL {
+				urlBuf.Write(t)
+			}
+		case xml.EndElement:
+			if t.Name.Local == "URL" && inURL {
+				inURL = false
+				rawURL := strings.TrimSpace(urlBuf.String())
+				urlBuf.Reset()
+				if len(rawURL) >= 4 && strings.EqualFold(rawURL[:4], "cid:") {
+					targetCID := normalizeContentID(rawURL)
+					if targetCID == "" || !present[targetCID] {
+						if !seenMissing[rawURL] {
+							seenMissing[rawURL] = true
+							diags = append(diags, Diagnostic{
+								Severity: "error",
+								Code:     "ERR_MISSING_MIME_ATTACHMENT",
+								Field:    "Attachment.URL",
+								Message:  fmt.Sprintf("Attachment URL %q references Content-ID missing from multipart/related envelope.", rawURL),
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+	return diags
 }

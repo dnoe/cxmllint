@@ -187,7 +187,8 @@ func MarshalPunchOutFormHTML(returnURL, encoding string, cxmlBytes []byte) (stri
 	}
 	fieldName := "cXML-urlencoded"
 	fieldValue := string(cxmlBytes)
-	if strings.EqualFold(strings.TrimSpace(encoding), "base64") {
+	enc := strings.ToLower(strings.TrimSpace(encoding))
+	if enc == "base64" || enc == "cxml-base64" {
 		fieldName = "cXML-base64"
 		fieldValue = base64.StdEncoding.EncodeToString(cxmlBytes)
 	}
@@ -195,7 +196,7 @@ func MarshalPunchOutFormHTML(returnURL, encoding string, cxmlBytes []byte) (stri
 
 	var b strings.Builder
 	b.WriteString("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Returning Cart</title></head><body>\n")
-	b.WriteString(fmt.Sprintf(`<form id="cxml_punchout_form" method="POST" action="%s">`+"\n", html.EscapeString(u.String())))
+	b.WriteString(fmt.Sprintf(`<form id="cxml_punchout_form" method="POST" action="%s" enctype="application/x-www-form-urlencoded" accept-charset="UTF-8">`+"\n", html.EscapeString(u.String())))
 	b.WriteString(fmt.Sprintf(`  <input type="hidden" name="%s" value="%s"/>`+"\n", html.EscapeString(fieldName), html.EscapeString(fieldValue)))
 	b.WriteString(`  <noscript><button type="submit">Return to Procurement System</button></noscript>` + "\n")
 	b.WriteString("</form>\n")
@@ -711,7 +712,11 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 		}
 		for _, ord := range orders {
 			buf.WriteString("      <InvoiceDetailOrder>\n")
-			writeInvoiceDetailOrderInfo(buf, "        ", ord.OrderID, ord.OrderDate, ord.OrderPayloadRef, inv.AgreementID, inv.InvoiceID)
+			ordAgree := ord.AgreementID
+			if ordAgree == "" {
+				ordAgree = inv.AgreementID
+			}
+			writeInvoiceDetailOrderInfo(buf, "        ", ord.OrderID, ord.OrderDate, ord.OrderPayloadRef, ordAgree, inv.InvoiceID)
 			for _, it := range ord.Items {
 				itCur := it.Currency
 				if itCur == "" {

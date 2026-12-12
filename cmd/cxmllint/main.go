@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	version = "0.1.2"
+	version = "0.1.7"
 	commit  = "dev"
 )
 
@@ -85,7 +85,7 @@ Usage:
   cxmllint explain [--json] <query>
   cxmllint redact [--salt STR] [-o out] [file]
   cxmllint sim --url URL [--secret SECRET | --secret-file FILE] [--buyer ID] [--supplier ID] [--return-url URL] [--json]
-  cxmllint parse --api [--profile NAME] [--endpoint URL] [--spend-cap USD] [file]
+  cxmllint parse --api [--profile NAME] [--content-type CT] [--endpoint URL] [--spend-cap USD] [file]
   cxmllint generate --api [--profile NAME] [--endpoint URL] [--spend-cap USD] [file.json]
   cxmllint mcp
   cxmllint version
@@ -299,6 +299,7 @@ func callRemoteAPI(path string, args []string, stdin io.Reader, stdout, stderr i
 	fs.SetOutput(stderr)
 	useAPI := fs.Bool("api", false, "send request to cxmlhook API")
 	profile := fs.String("profile", "standard", "buyer profile (standard|ariba|coupa|jaggaer|oracle|oci5)")
+	contentType := fs.String("content-type", "", "optional Content-Type header (e.g. multipart/related; boundary=...)")
 	endpoint := fs.String("endpoint", envOrDefault("CXMLHOOK_API_URL", defaultAPIEndpoint), "API base URL")
 	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header")
 	if err := fs.Parse(args); err != nil {
@@ -336,7 +337,9 @@ func callRemoteAPI(path string, args []string, stdin io.Reader, stdout, stderr i
 		return 2
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
-	if path == "/v1/generate" {
+	if ct := strings.TrimSpace(*contentType); ct != "" {
+		req.Header.Set("Content-Type", ct)
+	} else if path == "/v1/generate" {
 		req.Header.Set("Content-Type", "application/json")
 	} else {
 		req.Header.Set("Content-Type", "text/xml; charset=utf-8")
@@ -370,52 +373,102 @@ type mcpReq struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 }
 
-func cmdMCP(stdin io.Reader, stdout, stderr io.Writer) int {
-	scanner := bufio.NewScanner(stdin)
-	scanner.Buffer(make([]byte, 64*1024), 8*1024*1024)
-	enc := json.NewEncoder(stdout)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
+const maxMCPLineBytes = 16 << 20 // 16 MiB
+
+func readLineLimited(br *bufio.Reader, maxBytes int) ([]byte, bool, error) {
+	var buf bytes.Buffer
+	tooLong := false
+	for {
+		frag, err := br.ReadSlice('\n')
+		if tooLong {
+			if err != bufio.ErrBufferFull {
+				if err == io.EOF {
+					return nil, true, nil
+				}
+				return nil, true, err
+			}
 			continue
 		}
-		var req mcpReq
-		if err := json.Unmarshal(line, &req); err != nil {
-			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
+		if len(frag) > 0 {
+			if buf.Len()+len(frag) > maxBytes {
+				tooLong = true
+				buf.Reset()
+			} else {
+				buf.Write(frag)
+			}
+		}
+		if err == bufio.ErrBufferFull {
 			continue
 		}
-		if len(req.ID) == 0 || string(req.ID) == "null" {
-			continue
+		if tooLong {
+			if err == io.EOF {
+				return nil, true, nil
+			}
+			return nil, true, err
 		}
-		switch req.Method {
-		case "initialize":
-			_ = enc.Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"result": map[string]any{
-					"protocolVersion": "2024-11-05",
-					"serverInfo":      map[string]any{"name": "cxmllint", "version": version},
-					"capabilities":    map[string]any{"tools": map[string]any{}},
-				},
-			})
-		case "tools/list":
-			_ = enc.Encode(map[string]any{
-				"jsonrpc": "2.0",
-				"id":      req.ID,
-				"result": map[string]any{
-					"tools": mcpToolDefinitions(),
-				},
-			})
-		case "tools/call":
-			res := handleMCPToolCall(req.Params)
-			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
-		default:
-			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
-		}
+		return buf.Bytes(), false, err
 	}
-	if err := scanner.Err(); err != nil {
-		fmt.Fprintf(stderr, "cxmllint mcp: %v\n", err)
-		return 2
+}
+
+func cmdMCP(stdin io.Reader, stdout, stderr io.Writer) int {
+	br := bufio.NewReaderSize(stdin, 64*1024)
+	enc := json.NewEncoder(stdout)
+	for {
+		rawLine, tooLong, err := readLineLimited(br, maxMCPLineBytes)
+		if tooLong {
+			_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32600, "message": "request exceeds maximum line size"}})
+			if err == nil {
+				continue
+			}
+		}
+		if len(rawLine) > 0 {
+			line := bytes.TrimSpace(rawLine)
+			if len(line) > 0 {
+				var req mcpReq
+				if uErr := json.Unmarshal(line, &req); uErr != nil {
+					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
+				} else if len(req.ID) > 0 && string(req.ID) != "null" {
+					switch req.Method {
+					case "initialize":
+						_ = enc.Encode(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      req.ID,
+							"result": map[string]any{
+								"protocolVersion": "2024-11-05",
+								"serverInfo":      map[string]any{"name": "cxmllint", "version": version},
+								"capabilities":    map[string]any{"tools": map[string]any{}},
+							},
+						})
+					case "ping":
+						_ = enc.Encode(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      req.ID,
+							"result":  map[string]any{},
+						})
+					case "tools/list":
+						_ = enc.Encode(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      req.ID,
+							"result": map[string]any{
+								"tools": mcpToolDefinitions(),
+							},
+						})
+					case "tools/call":
+						res := handleMCPToolCall(req.Params)
+						_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": res})
+					default:
+						_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
+					}
+				}
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			fmt.Fprintf(stderr, "cxmllint mcp: %v\n", err)
+			return 2
+		}
 	}
 	return 0
 }

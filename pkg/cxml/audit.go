@@ -17,8 +17,8 @@ func isValidCXMLTimestamp(ts string) bool {
 	for _, layout := range []string{
 		time.RFC3339Nano,
 		time.RFC3339,
+		"2006-01-02T15:04:05.999999999-0700",
 		"2006-01-02T15:04:05-0700",
-		"2006-01-02",
 	} {
 		if _, err := time.Parse(layout, s); err == nil {
 			return true
@@ -174,6 +174,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					})
 				}
 			}
+			isDelete := strings.EqualFold(ord.Type, "delete")
 			if !ord.HasReportedTotal {
 				ord.Reconciled = false
 				diags = append(diags, Diagnostic{
@@ -182,6 +183,8 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					Field:    "OrderRequestHeader.Total",
 					Message:  "OrderRequestHeader is missing required Total/Money amount.",
 				})
+			} else if isDelete && (len(ord.Items) == 0 || ord.ReportedTotalMin == 0) && !hasOverflow {
+				ord.Reconciled = true
 			} else if !ord.Reconciled || hasOverflow {
 				ord.Reconciled = false
 				diags = append(diags, Diagnostic{
@@ -199,6 +202,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 	case DocInvoiceDetailRequest:
 		if inv := doc.Invoice; inv != nil {
 			isCredit := strings.EqualFold(inv.Purpose, "creditMemo") || strings.EqualFold(inv.Purpose, "lineLevelCreditMemo")
+			isDelete := strings.EqualFold(inv.Operation, "delete")
 			if strings.TrimSpace(inv.InvoiceID) == "" {
 				diags = append(diags, Diagnostic{
 					Severity: "error",
@@ -215,6 +219,24 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 						Line:     it.InvoiceLineNumber,
 						Field:    "InvoiceDetailItem.UnitPrice.Money.currency",
 						Message:  fmt.Sprintf("Invoice line %d currency %s does not match summary currency %s.", it.InvoiceLineNumber, it.Currency, inv.Currency),
+					})
+				}
+				unitPriceNeg := it.UnitPriceE8 < 0 || (it.UnitPriceE8 == 0 && it.UnitPriceE4 < 0)
+				if !it.HasInvalidQty && it.QuantityE4 < 0 && unitPriceNeg {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_DOUBLE_NEGATIVE_CREDIT",
+						Line:     it.InvoiceLineNumber,
+						Field:    "InvoiceDetailItem.UnitPrice",
+						Message:  fmt.Sprintf("Invoice line %d has both negative quantity (%s) and negative UnitPrice (%s), multiplying to a positive charge.", it.InvoiceLineNumber, it.Quantity, it.UnitPrice),
+					})
+				} else if !isCredit && unitPriceNeg {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_NEGATIVE_UNIT_PRICE",
+						Line:     it.InvoiceLineNumber,
+						Field:    "InvoiceDetailItem.UnitPrice",
+						Message:  fmt.Sprintf("Standard invoice line %d cannot have negative UnitPrice %s (use purpose=\"creditMemo\").", it.InvoiceLineNumber, it.UnitPrice),
 					})
 				}
 				if !it.HasInvalidQty && !isCredit && it.QuantityE4 < 0 {
@@ -308,8 +330,19 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 			}
 
 			sum := &inv.Summary
+			if strings.EqualFold(inv.Purpose, "creditMemo") && sum.ComputedSubtotalMinor > 0 && !(isDelete && len(inv.Items) == 0) {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_CREDIT_MEMO_POSITIVE_SUBTOTAL",
+					Field:    "InvoiceDetailSummary.SubtotalAmount",
+					Message: fmt.Sprintf(
+						"Credit memo invoice %q has positive computed subtotal %s; credit memo totals must be negative or zero.",
+						inv.InvoiceID, FormatMinor(sum.ComputedSubtotalMinor, sum.Currency),
+					),
+				})
+			}
 			reconciled := !hasOverflow
-			if !(inv.IsHeaderLevel && len(inv.Items) == 0) && sum.ReportedSubtotalMinor != sum.ComputedSubtotalMinor {
+			if !((inv.IsHeaderLevel || isDelete) && len(inv.Items) == 0) && sum.ReportedSubtotalMinor != sum.ComputedSubtotalMinor {
 				reconciled = false
 				diags = append(diags, Diagnostic{
 					Severity: "error",

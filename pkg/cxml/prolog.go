@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
@@ -31,8 +32,9 @@ var (
 )
 
 var (
-	cxmlDoctypeRe = regexp.MustCompile(`(?is)^<!DOCTYPE\s+cXML\s+SYSTEM\s+(?:"([^"]+)"|'([^']+)')\s*>$`)
-	cxmlDTDURIRe  = regexp.MustCompile(`^https?://xml\.cxml\.org/schemas/cXML/([0-9]+\.[0-9]+\.[0-9]+)/(cXML|InvoiceDetail|Fulfill)\.dtd$`)
+	cxmlDoctypeRe = regexp.MustCompile(`(?is)^<!DOCTYPE\s+cXML\s+(?:SYSTEM|PUBLIC\s+(?:"-//cXML//[^"]*"|'-//cXML//[^']*'))\s+(?:"([^"]+)"|'([^']+)')\s*>$`)
+	cxmlDTDURIRe  = regexp.MustCompile(`^(?i:https?://xml\.cxml\.org/schemas/cXML/)([0-9]+\.[0-9]+\.[0-9]+)/(cXML|InvoiceDetail|Fulfill|Quote|Contract|Catalog|PaymentRemittance|ServiceEntry|TimeCard|OrganizationData|ApprovalRequest|MasterAgreement|Sourcing|SupplyChain|Receipt|RequestForQuote)\.dtd$`)
+	xmlDeclEncRe  = regexp.MustCompile(`(?i)\bencoding\s*=\s*(?:"([^"]*)"|'([^']*)')`)
 )
 
 // PrologInfo summarizes the inspected XML header and security checks.
@@ -51,7 +53,14 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 		return info, fmt.Errorf("%w: payload exceeds %d bytes", ErrTooLarge, MaxDocumentBytes)
 	}
 	b := raw
-	if bytes.HasPrefix(b, []byte{0xEF, 0xBB, 0xBF}) {
+	if decoded, hadUTF16BOM, isUTF16, uErr := normalizeUTF16ToUTF8(b); uErr != nil {
+		return info, uErr
+	} else if isUTF16 {
+		if hadUTF16BOM {
+			info.HasBOM = true
+		}
+		b = decoded
+	} else if bytes.HasPrefix(b, []byte{0xEF, 0xBB, 0xBF}) {
 		info.HasBOM = true
 		b = b[3:]
 	}
@@ -63,18 +72,7 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 		return info, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
 	}
 
-	for _, forbidden := range [][]byte{
-		[]byte("<!entity"),
-		[]byte("<!element"),
-		[]byte("<!attlist"),
-		[]byte("<!notation"),
-	} {
-		if containsTagASCIIFold(trimmed, forbidden) {
-			return info, fmt.Errorf("%w: prohibited DTD declaration %q", ErrDTDProhibited, string(forbidden))
-		}
-	}
-
-	// Scan <!DOCTYPE occurrences outside PIs, comments, and post-root CDATA; disallow internal subsets.
+	// Scan <!DOCTYPE and DTD declarations outside PIs, comments, and post-root CDATA; disallow internal subsets.
 	doctypeCount := 0
 	rootStarted := false
 	for i := 0; i < len(trimmed); i++ {
@@ -107,6 +105,16 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 			}
 			i += 9 + end + 2
 			continue
+		}
+		for _, forbidden := range [][]byte{
+			[]byte("<!entity"),
+			[]byte("<!element"),
+			[]byte("<!attlist"),
+			[]byte("<!notation"),
+		} {
+			if hasPrefixASCIIFold(trimmed[i:], forbidden) {
+				return info, fmt.Errorf("%w: prohibited DTD declaration %q", ErrDTDProhibited, string(forbidden))
+			}
 		}
 		if hasPrefixASCIIFold(trimmed[i:], []byte("<!doctype")) {
 			doctypeCount++
@@ -390,6 +398,84 @@ func (s *singleByteUTF8Reader) Read(p []byte) (int, error) {
 	copied := copy(p, s.out)
 	s.out = s.out[copied:]
 	return copied, nil
+}
+
+// CharsetReader transcodes legacy cXML encodings (US-ASCII, ISO-8859-1, Windows-1252) to UTF-8.
+func CharsetReader(charset string, input io.Reader) (io.Reader, error) {
+	return cxmlCharsetReader(charset, input)
+}
+
+func normalizeUTF16ToUTF8(b []byte) (out []byte, hadBOM bool, isUTF16 bool, err error) {
+	var bigEndian bool
+	payload := b
+	switch {
+	case len(b) >= 2 && b[0] == 0xFF && b[1] == 0xFE:
+		hadBOM = true
+		isUTF16 = true
+		bigEndian = false
+		payload = b[2:]
+	case len(b) >= 2 && b[0] == 0xFE && b[1] == 0xFF:
+		hadBOM = true
+		isUTF16 = true
+		bigEndian = true
+		payload = b[2:]
+	case len(b) >= 4 && b[0] == '<' && b[1] == 0x00 && (b[2] == '?' || b[2] == 'c' || b[2] == '!') && b[3] == 0x00:
+		isUTF16 = true
+		bigEndian = false
+	case len(b) >= 4 && b[0] == 0x00 && b[1] == '<' && b[2] == 0x00 && (b[3] == '?' || b[3] == 'c' || b[3] == '!'):
+		isUTF16 = true
+		bigEndian = true
+	default:
+		return nil, false, false, nil
+	}
+	if len(payload)%2 != 0 {
+		return nil, hadBOM, true, fmt.Errorf("%w: odd byte length in UTF-16 XML payload", ErrMalformedXML)
+	}
+	units := make([]uint16, len(payload)/2)
+	for i := 0; i < len(payload); i += 2 {
+		var u uint16
+		if bigEndian {
+			u = uint16(payload[i])<<8 | uint16(payload[i+1])
+		} else {
+			u = uint16(payload[i]) | uint16(payload[i+1])<<8
+		}
+		if u == 0 {
+			return nil, hadBOM, true, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
+		}
+		units[i/2] = u
+	}
+	runes := utf16.Decode(units)
+	var sb strings.Builder
+	sb.Grow(len(runes) * 2)
+	for _, r := range runes {
+		if r == '\uFEFF' && sb.Len() == 0 {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	utf8Bytes := []byte(sb.String())
+	if bytes.HasPrefix(bytes.TrimSpace(utf8Bytes), []byte("<?xml")) {
+		if end := bytes.Index(utf8Bytes, []byte("?>")); end >= 0 {
+			header := utf8Bytes[:end+2]
+			rewritten := xmlDeclEncRe.ReplaceAllFunc(header, func(m []byte) []byte {
+				lower := strings.ToLower(string(m))
+				if strings.Contains(lower, "utf-16") || strings.Contains(lower, "utf16") {
+					return []byte(`encoding="UTF-8"`)
+				}
+				return m
+			})
+			if !bytes.Equal(header, rewritten) {
+				var merged bytes.Buffer
+				merged.Write(rewritten)
+				merged.Write(utf8Bytes[end+2:])
+				utf8Bytes = merged.Bytes()
+			}
+		}
+	}
+	if len(utf8Bytes) > MaxDocumentBytes {
+		return nil, hadBOM, true, fmt.Errorf("%w: decoded payload exceeds %d bytes", ErrTooLarge, MaxDocumentBytes)
+	}
+	return utf8Bytes, hadBOM, true, nil
 }
 
 // cxmlCharsetReader transcodes common legacy cXML encodings (US-ASCII, ISO-8859-1, Windows-1252) to UTF-8.

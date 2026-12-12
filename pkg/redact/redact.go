@@ -35,19 +35,49 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 	var sum RedactSummary
 	var out bytes.Buffer
 	out.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
-	dtdVer := prolog.DTDVersion
-	if dtdVer == "" {
-		dtdVer = "1.2.061"
+	if prolog.HasDoctype {
+		dtdVer := prolog.DTDVersion
+		if dtdVer == "" {
+			dtdVer = "1.2.061"
+		}
+		dtdFile := prolog.DTDFile
+		if dtdFile == "" {
+			dtdFile = "cXML.dtd"
+		}
+		out.WriteString(fmt.Sprintf(`<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/%s/%s">`+"\n", dtdVer, dtdFile))
 	}
-	out.WriteString(fmt.Sprintf(`<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/%s/cXML.dtd">`+"\n", dtdVer))
 
 	dec := xml.NewDecoder(bytes.NewReader(prolog.Cleaned))
 	dec.Strict = true
 	dec.Entity = map[string]string{}
+	dec.CharsetReader = cxml.CharsetReader
 
 	var stack []string
 	var attrNameStack []string
 	var sensitiveKindStack []string
+	var charBuf strings.Builder
+	flushCharBuf := func() {
+		if charBuf.Len() == 0 {
+			return
+		}
+		text := charBuf.String()
+		charBuf.Reset()
+		if len(stack) == 0 {
+			return
+		}
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			out.WriteString(text)
+			return
+		}
+		masked := maskElementText(stack, attrNameStack, sensitiveKindStack, trimmed, salt, &sum)
+		if masked == trimmed {
+			_ = xml.EscapeText(&out, []byte(text))
+			return
+		}
+		_ = xml.EscapeText(&out, []byte(masked))
+	}
+
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -60,6 +90,7 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 		case xml.ProcInst, xml.Directive, xml.Comment:
 			continue
 		case xml.StartElement:
+			flushCharBuf()
 			local := t.Name.Local
 			stack = append(stack, local)
 			attrVal := ""
@@ -88,6 +119,7 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 			out.WriteByte('>')
 
 		case xml.EndElement:
+			flushCharBuf()
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
 				attrNameStack = attrNameStack[:len(attrNameStack)-1]
@@ -101,14 +133,7 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 			if len(stack) == 0 {
 				continue
 			}
-			text := string(t)
-			trimmed := strings.TrimSpace(text)
-			if trimmed == "" {
-				out.Write(t)
-				continue
-			}
-			masked := maskElementText(stack, attrNameStack, sensitiveKindStack, trimmed, salt, &sum)
-			_ = xml.EscapeText(&out, []byte(masked))
+			charBuf.Write(t)
 		}
 	}
 	return out.Bytes(), sum, nil
