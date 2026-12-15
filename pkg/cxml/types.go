@@ -142,32 +142,32 @@ type PunchOutSetup struct {
 
 // PunchOutOrderItem represents one <ItemIn> in a <PunchOutOrderMessage>.
 type PunchOutOrderItem struct {
-	LineNumber           int               `json:"line_number"`
-	ItemType             string            `json:"item_type,omitempty"`
-	ParentLineNumber     int               `json:"parent_line_number,omitempty"`
-	HasInvalidQty        bool              `json:"-"`
-	QuantityE4           int64             `json:"quantity_e4"`
-	Quantity             string            `json:"quantity"`
-	UnitPriceE8          int64             `json:"-"`
-	UnitPriceE4          int64             `json:"unit_price_e4"`
-	UnitPrice            string            `json:"unit_price"`
+	LineNumber              int               `json:"line_number"`
+	ItemType                string            `json:"item_type,omitempty"`
+	ParentLineNumber        int               `json:"parent_line_number,omitempty"`
+	HasInvalidQty           bool              `json:"-"`
+	QuantityE4              int64             `json:"quantity_e4"`
+	Quantity                string            `json:"quantity"`
+	UnitPriceE8             int64             `json:"-"`
+	UnitPriceE4             int64             `json:"unit_price_e4"`
+	UnitPrice               string            `json:"unit_price"`
 	PriceBasisQuantityE4    int64             `json:"price_basis_quantity_e4,omitempty"`
 	PriceBasisQuantity      string            `json:"price_basis_quantity,omitempty"`
 	PriceBasisUnitOfMeasure string            `json:"price_basis_uom,omitempty"`
 	ConversionFactorE4      int64             `json:"conversion_factor_e4,omitempty"`
-	ComputedLineMinor    int64             `json:"computed_line_minor"`
-	ComputedLine         string            `json:"computed_line"`
-	Currency             string            `json:"currency"`
-	SupplierPartID       string            `json:"supplier_part_id"`
-	SupplierPartAuxID    string            `json:"supplier_part_aux_id,omitempty"`
-	Description          string            `json:"description"`
-	UnitOfMeasure        string            `json:"unit_of_measure"`
-	UNSPSC               string            `json:"unspsc,omitempty"`
-	ClassificationDom    string            `json:"classification_domain,omitempty"`
-	ManufacturerPartID   string            `json:"manufacturer_part_id,omitempty"`
-	ManufacturerName     string            `json:"manufacturer_name,omitempty"`
-	LeadTimeDays         int               `json:"lead_time_days,omitempty"`
-	Extrinsics           map[string]string `json:"extrinsics,omitempty"`
+	ComputedLineMinor       int64             `json:"computed_line_minor"`
+	ComputedLine            string            `json:"computed_line"`
+	Currency                string            `json:"currency"`
+	SupplierPartID          string            `json:"supplier_part_id"`
+	SupplierPartAuxID       string            `json:"supplier_part_aux_id,omitempty"`
+	Description             string            `json:"description"`
+	UnitOfMeasure           string            `json:"unit_of_measure"`
+	UNSPSC                  string            `json:"unspsc,omitempty"`
+	ClassificationDom       string            `json:"classification_domain,omitempty"`
+	ManufacturerPartID      string            `json:"manufacturer_part_id,omitempty"`
+	ManufacturerName        string            `json:"manufacturer_name,omitempty"`
+	LeadTimeDays            int               `json:"lead_time_days,omitempty"`
+	Extrinsics              map[string]string `json:"extrinsics,omitempty"`
 }
 
 // PunchOutOrder describes <PunchOutOrderMessage>.
@@ -187,31 +187,31 @@ type PunchOutOrder struct {
 
 // OrderItem represents an <ItemOut> inside an <OrderRequest>.
 type OrderItem struct {
-	LineNumber            int               `json:"line_number"`
-	HasInvalidQty         bool              `json:"-"`
-	QuantityE4            int64             `json:"quantity_e4"`
-	Quantity              string            `json:"quantity"`
-	UnitPriceE8           int64             `json:"-"`
-	UnitPriceE4           int64             `json:"unit_price_e4"`
-	UnitPrice             string            `json:"unit_price"`
+	LineNumber              int               `json:"line_number"`
+	HasInvalidQty           bool              `json:"-"`
+	QuantityE4              int64             `json:"quantity_e4"`
+	Quantity                string            `json:"quantity"`
+	UnitPriceE8             int64             `json:"-"`
+	UnitPriceE4             int64             `json:"unit_price_e4"`
+	UnitPrice               string            `json:"unit_price"`
 	PriceBasisQuantityE4    int64             `json:"price_basis_quantity_e4,omitempty"`
 	PriceBasisQuantity      string            `json:"price_basis_quantity,omitempty"`
 	PriceBasisUnitOfMeasure string            `json:"price_basis_uom,omitempty"`
 	ConversionFactorE4      int64             `json:"conversion_factor_e4,omitempty"`
-	ComputedLineMinor     int64             `json:"computed_line_minor"`
-	ComputedLine          string            `json:"computed_line"`
-	Currency              string            `json:"currency"`
-	RequestedDeliveryDate string            `json:"requested_delivery_date,omitempty"`
-	SupplierPartID        string            `json:"supplier_part_id"`
-	SupplierPartAuxID     string            `json:"supplier_part_aux_id,omitempty"`
-	Description           string            `json:"description"`
-	UnitOfMeasure         string            `json:"unit_of_measure"`
-	UNSPSC                string            `json:"unspsc,omitempty"`
-	ClassificationDom     string            `json:"classification_domain,omitempty"`
-	ManufacturerPartID    string            `json:"manufacturer_part_id,omitempty"`
-	ManufacturerName      string            `json:"manufacturer_name,omitempty"`
-	Comments              string            `json:"comments,omitempty"`
-	Extrinsics            map[string]string `json:"extrinsics,omitempty"`
+	ComputedLineMinor       int64             `json:"computed_line_minor"`
+	ComputedLine            string            `json:"computed_line"`
+	Currency                string            `json:"currency"`
+	RequestedDeliveryDate   string            `json:"requested_delivery_date,omitempty"`
+	SupplierPartID          string            `json:"supplier_part_id"`
+	SupplierPartAuxID       string            `json:"supplier_part_aux_id,omitempty"`
+	Description             string            `json:"description"`
+	UnitOfMeasure           string            `json:"unit_of_measure"`
+	UNSPSC                  string            `json:"unspsc,omitempty"`
+	ClassificationDom       string            `json:"classification_domain,omitempty"`
+	ManufacturerPartID      string            `json:"manufacturer_part_id,omitempty"`
+	ManufacturerName        string            `json:"manufacturer_name,omitempty"`
+	Comments                string            `json:"comments,omitempty"`
+	Extrinsics              map[string]string `json:"extrinsics,omitempty"`
 }
 
 // Order describes <OrderRequest>.

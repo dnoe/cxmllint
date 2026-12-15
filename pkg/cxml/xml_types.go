@@ -94,8 +94,8 @@ type xmlProfileResponse struct {
 }
 
 type xmlProfileTransaction struct {
-	RequestName string            `xml:"requestName,attr"`
-	URL         string            `xml:"URL"`
+	RequestName string             `xml:"requestName,attr"`
+	URL         string             `xml:"URL"`
 	Options     []xmlProfileOption `xml:"Option"`
 }
 
