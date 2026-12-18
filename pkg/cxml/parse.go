@@ -700,14 +700,17 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 		}
 
 		var lineShipMin, lineTaxMin int64
+		var lineShipStr, lineTaxStr string
 		var lineTaxDetails []TaxDetail
 		hasLineShip := it.Shipping != nil
 		if it.Shipping != nil {
 			lineShipMin, _ = parseMoneyCurrencyChecked(it.Shipping.Money, itemCur, lineNo, "ItemOut.Shipping", &diags)
+			lineShipStr = FormatMinor(lineShipMin, itemCur)
 		}
 		hasLineTax := it.Tax != nil
 		if it.Tax != nil {
 			lineTaxMin, _ = parseMoneyCurrencyChecked(it.Tax.Money, itemCur, lineNo, "ItemOut.Tax", &diags)
+			lineTaxStr = FormatMinor(lineTaxMin, itemCur)
 			lineTaxDetails = mapTaxDetails(it.Tax.TaxDetails, itemCur, &diags, lineNo)
 		}
 
@@ -733,10 +736,10 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 			Currency:                itemCur,
 			HasShipping:             hasLineShip,
 			ShippingMinor:           lineShipMin,
-			Shipping:                FormatMinor(lineShipMin, itemCur),
+			Shipping:                lineShipStr,
 			HasTax:                  hasLineTax,
 			TaxMinor:                lineTaxMin,
-			Tax:                     FormatMinor(lineTaxMin, itemCur),
+			Tax:                     lineTaxStr,
 			TaxDetails:              lineTaxDetails,
 			RequestedDeliveryDate:   strings.TrimSpace(it.RequestedDeliveryDate),
 			SupplierPartID:          strings.TrimSpace(it.ItemID.SupplierPartID),

@@ -674,17 +674,19 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 			}
 		}
 	}
+	sumHasHand := inv.Summary.HasSpecialHandling || inv.Summary.SpecialHandlingMinor != 0
+	sumHasDisc := inv.Summary.HasDiscount || inv.Summary.DiscountMinor != 0
 	var lineIndAttrs string
 	if inv.IsTaxInLine {
 		lineIndAttrs += ` isTaxInLine="yes"`
 	}
-	if inv.IsSpecialHandlingInLine || hasSpecialHandlingInLine {
+	if inv.IsSpecialHandlingInLine || (hasSpecialHandlingInLine && !sumHasHand) {
 		lineIndAttrs += ` isSpecialHandlingInLine="yes"`
 	}
 	if inv.IsShippingInLine {
 		lineIndAttrs += ` isShippingInLine="yes"`
 	}
-	if inv.IsDiscountInLine || hasDiscountInLine {
+	if inv.IsDiscountInLine || (hasDiscountInLine && !sumHasDisc) {
 		lineIndAttrs += ` isDiscountInLine="yes"`
 	}
 	buf.WriteString("        <InvoiceDetailLineIndicator" + lineIndAttrs + "/>\n")
