@@ -39,11 +39,12 @@ var (
 
 // PrologInfo summarizes the inspected XML header and security checks.
 type PrologInfo struct {
-	HasBOM     bool
-	HasDoctype bool
-	DTDVersion string
-	DTDFile    string
-	Cleaned    []byte
+	HasBOM      bool
+	HasDoctype  bool
+	DoctypeDecl string
+	DTDVersion  string
+	DTDFile     string
+	Cleaned     []byte
 }
 
 // InspectProlog enforces the byte-0 XML DTD/XXE security firewall and strips optional UTF-8 BOM.
@@ -157,6 +158,7 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 					return info, fmt.Errorf("%w: non-cXML DTD URI %q", ErrDTDProhibited, uri)
 				}
 				info.HasDoctype = true
+				info.DoctypeDecl = decl
 				info.DTDVersion = uriMatch[1]
 				info.DTDFile = uriMatch[2] + ".dtd"
 				i = endPos - 1
@@ -232,6 +234,153 @@ func scanDirectiveEnd(b []byte) (endIdx int, hasInternalSubset bool, ok bool) {
 	return 0, false, false
 }
 
+type structFrame struct {
+	local  string
+	space  string
+	counts map[string]int
+}
+
+func checkParentChildCardinality(parent *structFrame, child xml.Name) error {
+	c := parent.counts[child.Local]
+	switch parent.local {
+	case "cXML":
+		switch child.Local {
+		case "Header":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <Header> elements are prohibited", ErrMalformedXML)
+			}
+			if parent.counts["Response"] > 0 {
+				return fmt.Errorf("%w: <Header> is prohibited with <Response>", ErrMalformedXML)
+			}
+		case "Request", "Message", "Response":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements are prohibited", ErrMalformedXML, child.Local)
+			}
+			total := parent.counts["Request"] + parent.counts["Message"] + parent.counts["Response"]
+			if total > 1 {
+				return fmt.Errorf("%w: <cXML> may contain only one of <Request>, <Message>, or <Response>", ErrMalformedXML)
+			}
+			if child.Local == "Response" && parent.counts["Header"] > 0 {
+				return fmt.Errorf("%w: <Response> cannot be combined with <Header>", ErrMalformedXML)
+			}
+		}
+	case "Header":
+		switch child.Local {
+		case "From", "To", "Sender":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <Header> are prohibited", ErrMalformedXML, child.Local)
+			}
+		}
+	case "Credential":
+		switch child.Local {
+		case "Identity":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <Identity> elements in <Credential> are prohibited", ErrMalformedXML)
+			}
+		case "SharedSecret", "CredentialMac", "DigitalSignature":
+			authTotal := parent.counts["SharedSecret"] + parent.counts["CredentialMac"] + parent.counts["DigitalSignature"]
+			if authTotal > 1 {
+				return fmt.Errorf("%w: <Credential> may contain at most one authentication element", ErrMalformedXML)
+			}
+		}
+	case "Request", "Message":
+		total := 0
+		for _, n := range parent.counts {
+			total += n
+		}
+		if total > 1 {
+			return fmt.Errorf("%w: <%s> must contain exactly one payload element", ErrMalformedXML, parent.local)
+		}
+	case "OrderRequest":
+		if child.Local == "OrderRequestHeader" && c > 1 {
+			return fmt.Errorf("%w: multiple <OrderRequestHeader> elements are prohibited", ErrMalformedXML)
+		}
+	case "OrderRequestHeader", "PunchOutOrderMessageHeader":
+		switch child.Local {
+		case "Total", "Shipping", "Tax", "ShipTo", "BillTo":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <%s> are prohibited", ErrMalformedXML, child.Local, parent.local)
+			}
+		}
+	case "PunchOutOrderMessage":
+		switch child.Local {
+		case "BuyerCookie", "PunchOutOrderMessageHeader":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <PunchOutOrderMessage> are prohibited", ErrMalformedXML, child.Local)
+			}
+		}
+	case "PunchOutSetupRequest":
+		switch child.Local {
+		case "BuyerCookie", "BrowserFormPost", "SupplierSetup", "ShipTo", "SelectedItem":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <PunchOutSetupRequest> are prohibited", ErrMalformedXML, child.Local)
+			}
+		}
+	case "InvoiceDetailRequest":
+		switch child.Local {
+		case "InvoiceDetailRequestHeader", "InvoiceDetailSummary":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <InvoiceDetailRequest> are prohibited", ErrMalformedXML, child.Local)
+			}
+		}
+	case "InvoiceDetailSummary":
+		switch child.Local {
+		case "SubtotalAmount", "Tax", "SpecialHandlingAmount", "ShippingAmount",
+			"GrossAmount", "NetAmount", "DepositAmount", "DueAmount":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <InvoiceDetailSummary> are prohibited", ErrMalformedXML, child.Local)
+			}
+		case "InvoiceDetailDiscount", "Discount":
+			if parent.counts["InvoiceDetailDiscount"]+parent.counts["Discount"] > 1 {
+				return fmt.Errorf("%w: multiple discount elements in <InvoiceDetailSummary> are prohibited", ErrMalformedXML)
+			}
+		}
+	case "InvoiceDetailItem", "InvoiceDetailServiceItem":
+		switch child.Local {
+		case "UnitPrice", "UnitOfMeasure", "PriceBasisQuantity", "SubtotalAmount", "Tax",
+			"InvoiceDetailLineShipping", "ShippingAmount",
+			"InvoiceDetailLineSpecialHandling", "SpecialHandlingAmount",
+			"InvoiceDetailDiscount", "GrossAmount", "NetAmount":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <%s> are prohibited", ErrMalformedXML, child.Local, parent.local)
+			}
+		}
+	case "ConfirmationRequest":
+		switch child.Local {
+		case "ConfirmationHeader", "OrderReference":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <ConfirmationRequest> are prohibited", ErrMalformedXML, child.Local)
+			}
+		}
+	case "ShipNoticeRequest":
+		switch child.Local {
+		case "ShipNoticeHeader", "ShipControl":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <ShipNoticeRequest> are prohibited", ErrMalformedXML, child.Local)
+			}
+		}
+	case "StatusUpdateRequest":
+		switch child.Local {
+		case "DocumentReference", "Status", "InvoiceStatus", "PaymentStatus":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <%s> elements in <StatusUpdateRequest> are prohibited", ErrMalformedXML, child.Local)
+			}
+		}
+	case "Response":
+		switch child.Local {
+		case "Status":
+			if c > 1 {
+				return fmt.Errorf("%w: multiple <Status> elements in <Response> are prohibited", ErrMalformedXML)
+			}
+		case "PunchOutSetupResponse", "ProfileResponse":
+			if parent.counts["PunchOutSetupResponse"]+parent.counts["ProfileResponse"] > 1 {
+				return fmt.Errorf("%w: multiple response payload elements in <Response> are prohibited", ErrMalformedXML)
+			}
+		}
+	}
+	return nil
+}
+
 func checkStructureBounds(b []byte) error {
 	dec := xml.NewDecoder(bytes.NewReader(b))
 	dec.Strict = true
@@ -241,10 +390,8 @@ func checkStructureBounds(b []byte) error {
 	tokens := 0
 	rootSeen := false
 	rootClosed := false
-	headerCount := 0
-	inHeader := false
-	senderCount := 0
 	directiveCount := 0
+	var stack []structFrame
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -300,25 +447,24 @@ func checkStructureBounds(b []byte) error {
 			if len(t.Attr) > MaxAttributesPerElem {
 				return fmt.Errorf("%w: attribute count %d exceeds limit %d", ErrMalformedXML, len(t.Attr), MaxAttributesPerElem)
 			}
-			if depth == 2 && t.Name.Local == "Header" {
-				headerCount++
-				if headerCount > 1 {
-					return fmt.Errorf("%w: multiple <Header> elements are prohibited", ErrMalformedXML)
+			if len(stack) > 0 {
+				parent := &stack[len(stack)-1]
+				if parent.counts == nil {
+					parent.counts = make(map[string]int, 4)
 				}
-				inHeader = true
-			} else if inHeader && depth == 3 && t.Name.Local == "Sender" {
-				senderCount++
-				if senderCount > 1 {
-					return fmt.Errorf("%w: multiple <Sender> elements are prohibited", ErrMalformedXML)
+				parent.counts[t.Name.Local]++
+				if err := checkParentChildCardinality(parent, t.Name); err != nil {
+					return err
 				}
 			}
+			stack = append(stack, structFrame{local: t.Name.Local, space: t.Name.Space})
 		case xml.CharData:
 			if rootClosed && len(bytes.TrimSpace(t)) > 0 {
 				return fmt.Errorf("%w: unexpected trailing character data after </cXML>", ErrMalformedXML)
 			}
 		case xml.EndElement:
-			if inHeader && depth == 2 && t.Name.Local == "Header" {
-				inHeader = false
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
 			}
 			depth--
 			if depth == 0 && rootSeen {

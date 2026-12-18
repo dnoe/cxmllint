@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	version = "0.1.7"
+	version = "0.1.8"
 	commit  = "dev"
 )
 
@@ -83,7 +83,7 @@ func printUsage(w io.Writer) {
 Usage:
   cxmllint check [--json] [--rounding half_up|half_even] [--content-type CT] [file]
   cxmllint explain [--json] <query>
-  cxmllint redact [--salt STR] [-o out] [file]
+  cxmllint redact [--salt STR] [--content-type CT] [-o out] [file]
   cxmllint sim --url URL [--secret SECRET | --secret-file FILE] [--buyer ID] [--supplier ID] [--return-url URL] [--json]
   cxmllint parse --api [--profile NAME] [--content-type CT] [--endpoint URL] [--spend-cap USD] [file]
   cxmllint generate --api [--profile NAME] [--endpoint URL] [--spend-cap USD] [file.json]
@@ -211,6 +211,7 @@ func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("redact", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	salt := fs.String("salt", "cxmllint", "deterministic pseudonymization salt")
+	contentType := fs.String("content-type", "", "optional MIME Content-Type (e.g. multipart/related)")
 	outPath := fs.String("o", "", "output file path")
 	if err := fs.Parse(args); err != nil {
 		return 2
@@ -219,6 +220,14 @@ func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "cxmllint redact: %v\n", err)
 		return 2
+	}
+	if strings.TrimSpace(*contentType) != "" {
+		env, uErr := cxml.UnpackEnvelope(*contentType, raw)
+		if uErr != nil {
+			fmt.Fprintf(stderr, "cxmllint redact: %v\n", uErr)
+			return 1
+		}
+		raw = env.XMLBytes
 	}
 	redacted, _, err := redact.Redact(raw, *salt)
 	if err != nil {

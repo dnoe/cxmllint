@@ -27,7 +27,7 @@ func parseDiscountAmountOrPct(disc *xmlInvoiceDiscount, subtotalMinor int64, cur
 		return 0
 	}
 	if strings.TrimSpace(disc.Money.Amount) != "" {
-		v, _ := parseMoneyOrWarn(disc.Money.Amount, currency, line, fieldPrefix, diags)
+		v, _ := parseMoneyCurrencyChecked(disc.Money, currency, line, fieldPrefix, diags)
 		return v
 	}
 	if rawPct := strings.TrimSpace(disc.PercentageRate); rawPct != "" {
@@ -124,41 +124,50 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 			Message:  fmt.Sprintf("Invoice line %d amount overflows int64: %v", ln, mErr),
 		})
 	}
+	hasRepSub := strings.TrimSpace(it.SubtotalAmount.Money.Amount) != ""
 	repSub := compSub
-	if strings.TrimSpace(it.SubtotalAmount.Money.Amount) != "" {
-		repSub, _ = parseMoneyOrWarn(it.SubtotalAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.SubtotalAmount", diags)
+	if hasRepSub {
+		repSub, _ = parseMoneyCurrencyChecked(it.SubtotalAmount.Money, itemCur, ln, "InvoiceDetailItem.SubtotalAmount", diags)
 	}
 
 	var lineTaxMin int64
 	var taxDetails []TaxDetail
 	hasTax := it.Tax != nil
 	if it.Tax != nil {
-		lineTaxMin, _ = parseMoneyOrWarn(it.Tax.Money.Amount, itemCur, ln, "InvoiceDetailItem.Tax", diags)
+		lineTaxMin, _ = parseMoneyCurrencyChecked(it.Tax.Money, itemCur, ln, "InvoiceDetailItem.Tax", diags)
 		taxDetails = mapTaxDetails(it.Tax.TaxDetails, itemCur, diags, ln)
 	}
 
 	var lineShipMin, lineHandMin int64
+	hasLineShip := it.LineShipping != nil || it.ShippingAmount != nil
 	if it.LineShipping != nil {
-		lineShipMin, _ = parseMoneyOrWarn(it.LineShipping.Money.Amount, itemCur, ln, "InvoiceDetailItem.InvoiceDetailLineShipping", diags)
+		lineShipMin, _ = parseMoneyCurrencyChecked(it.LineShipping.Money, itemCur, ln, "InvoiceDetailItem.InvoiceDetailLineShipping", diags)
 	} else if it.ShippingAmount != nil {
-		lineShipMin, _ = parseMoneyOrWarn(it.ShippingAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.ShippingAmount", diags)
+		lineShipMin, _ = parseMoneyCurrencyChecked(it.ShippingAmount.Money, itemCur, ln, "InvoiceDetailItem.ShippingAmount", diags)
 	}
+	hasLineHand := it.LineSpecialHandling != nil || it.SpecialHandlingAmount != nil
 	if it.LineSpecialHandling != nil {
-		lineHandMin, _ = parseMoneyOrWarn(it.LineSpecialHandling.Money.Amount, itemCur, ln, "InvoiceDetailItem.InvoiceDetailLineSpecialHandling", diags)
+		lineHandMin, _ = parseMoneyCurrencyChecked(it.LineSpecialHandling.Money, itemCur, ln, "InvoiceDetailItem.InvoiceDetailLineSpecialHandling", diags)
 	} else if it.SpecialHandlingAmount != nil {
-		lineHandMin, _ = parseMoneyOrWarn(it.SpecialHandlingAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.SpecialHandlingAmount", diags)
+		lineHandMin, _ = parseMoneyCurrencyChecked(it.SpecialHandlingAmount.Money, itemCur, ln, "InvoiceDetailItem.SpecialHandlingAmount", diags)
 	}
+	hasLineDisc := it.Discount != nil
 	lineDiscMin := parseDiscountAmountOrPct(it.Discount, repSub, itemCur, ln, "InvoiceDetailItem.InvoiceDetailDiscount", opts.Rounding, diags)
 
 	var repGrossMin int64
 	hasGross := strings.TrimSpace(it.GrossAmount.Money.Amount) != ""
 	if hasGross {
-		repGrossMin, _ = parseMoneyOrWarn(it.GrossAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.GrossAmount", diags)
+		repGrossMin, _ = parseMoneyCurrencyChecked(it.GrossAmount.Money, itemCur, ln, "InvoiceDetailItem.GrossAmount", diags)
 	}
 	var repNetMin int64
 	hasNet := strings.TrimSpace(it.NetAmount.Money.Amount) != ""
 	if hasNet {
-		repNetMin, _ = parseMoneyOrWarn(it.NetAmount.Money.Amount, itemCur, ln, "InvoiceDetailItem.NetAmount", diags)
+		repNetMin, _ = parseMoneyCurrencyChecked(it.NetAmount.Money, itemCur, ln, "InvoiceDetailItem.NetAmount", diags)
+	}
+
+	parentLN := 0
+	if parsedParent, pErr := strconv.Atoi(strings.TrimSpace(it.ParentLineNumber)); pErr == nil && parsedParent > 0 {
+		parentLN = parsedParent
 	}
 
 	if desc == "" {
@@ -172,6 +181,8 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 	return InvoiceItem{
 		InvoiceLineNumber:        ln,
 		ReferenceLineNumber:      refLN,
+		ItemType:                 strings.TrimSpace(it.ItemType),
+		ParentLineNumber:         parentLN,
 		IsServiceItem:            isService,
 		OrderID:                  mappedOrdID,
 		HasInvalidQty:            invalidQty,
@@ -188,15 +199,19 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 		Currency:                 itemCur,
 		SupplierPartID:           partID,
 		Description:              desc,
+		HasSubtotal:              hasRepSub,
 		ReportedSubtotalMinor:    repSub,
 		ComputedSubtotalMinor:    compSub,
-		Subtotal:                 FormatMinor(compSub, itemCur),
+		Subtotal:                 FormatMinor(repSub, itemCur),
 		HasTax:                   hasTax,
 		TaxMinor:                 lineTaxMin,
 		Tax:                      FormatMinor(lineTaxMin, itemCur),
 		TaxDetails:               taxDetails,
+		HasLineShipping:          hasLineShip,
 		LineShippingMinor:        lineShipMin,
+		HasLineSpecialHandling:   hasLineHand,
 		LineSpecialHandlingMinor: lineHandMin,
+		HasLineDiscount:          hasLineDisc,
 		LineDiscountMinor:        lineDiscMin,
 		HasGross:                 hasGross,
 		ReportedGrossMinor:       repGrossMin,
@@ -265,23 +280,29 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 	}
 
 	out := &Invoice{
-		InvoiceID:         strings.TrimSpace(hdr.InvoiceID),
-		InvoiceDate:       strings.TrimSpace(hdr.InvoiceDate),
-		Purpose:           purpose,
-		Operation:         operation,
-		IsInformationOnly: strings.EqualFold(strings.TrimSpace(hdr.IsInformationOnly), "yes"),
-		Currency:          currency,
-		PaymentTermDays:   payDays,
-		IsTaxInLine:       strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsTaxInLine), "yes"),
-		IsShippingInLine:  strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsShippingInLine), "yes"),
-		Comments:          strings.TrimSpace(hdr.Comments.Text),
-		Extrinsics:        mapExtrinsics(hdr.Extrinsics),
+		InvoiceID:               strings.TrimSpace(hdr.InvoiceID),
+		InvoiceDate:             strings.TrimSpace(hdr.InvoiceDate),
+		Purpose:                 purpose,
+		Operation:               operation,
+		IsInformationOnly:       strings.EqualFold(strings.TrimSpace(hdr.IsInformationOnly), "yes"),
+		Currency:                currency,
+		PaymentTermDays:         payDays,
+		IsTaxInLine:             strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsTaxInLine), "yes"),
+		IsShippingInLine:        strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsShippingInLine), "yes"),
+		IsSpecialHandlingInLine: strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsSpecialHandlingInLine), "yes"),
+		IsDiscountInLine:        strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsDiscountInLine), "yes"),
+		Comments:                strings.TrimSpace(hdr.Comments.Text),
+		Extrinsics:              mapExtrinsics(hdr.Extrinsics),
 	}
 	for _, p := range hdr.Partners {
-		out.Partners = append(out.Partners, mapContact(p.Contact))
+		c := mapContact(p.Contact)
+		if len(p.IDReferences) > 0 {
+			c.IDDomain = strings.TrimSpace(p.IDReferences[0].Domain)
+			c.ID = strings.TrimSpace(p.IDReferences[0].Identifier)
+		}
+		out.Partners = append(out.Partners, c)
 	}
 
-	var computedSub int64
 	totalItems := 0
 	var parsedOrders []InvoiceOrder
 	multiOrder := len(inv.Orders) > 1
@@ -303,17 +324,6 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		appendMapped := func(rawItems []xmlInvoiceDetailItem, isSvc bool) {
 			for _, it := range rawItems {
 				mapped := mapInvoiceLineItem(it, len(out.Items)+1, ordID, currency, isSvc, multiOrder, opts, &diags)
-				var subErr error
-				computedSub, subErr = AddInt64Checked(computedSub, mapped.ReportedSubtotalMinor)
-				if subErr != nil {
-					diags = append(diags, Diagnostic{
-						Severity: "error",
-						Code:     "ERR_AMOUNT_OVERFLOW",
-						Line:     mapped.InvoiceLineNumber,
-						Field:    "InvoiceDetailSummary.SubtotalAmount",
-						Message:  fmt.Sprintf("Invoice line subtotal sum overflows int64 at line %d: %v", mapped.InvoiceLineNumber, subErr),
-					})
-				}
 				out.Items = append(out.Items, mapped)
 				orderItems = append(orderItems, mapped)
 			}
@@ -342,7 +352,44 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 			out.AgreementID = agreeID
 		}
 	}
-	repSumSub, _ := parseMoneyOrWarn(sum.SubtotalAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.SubtotalAmount", &diags)
+
+	childNonZeroByParent := make(map[int]bool)
+	for _, it := range out.Items {
+		if it.ParentLineNumber > 0 && (it.ReportedSubtotalMinor != 0 || it.TaxMinor != 0 || it.LineShippingMinor != 0 || it.LineSpecialHandlingMinor != 0 || it.LineDiscountMinor != 0) {
+			childNonZeroByParent[it.ParentLineNumber] = true
+		}
+	}
+	var computedSub, lineTaxSum, lineShipSum, lineHandSum, lineDiscSum int64
+	for _, it := range out.Items {
+		if strings.EqualFold(it.ItemType, "composite") && childNonZeroByParent[it.InvoiceLineNumber] {
+			continue
+		}
+		var subErr error
+		computedSub, subErr = AddInt64Checked(computedSub, it.ReportedSubtotalMinor)
+		if subErr == nil && out.IsTaxInLine {
+			lineTaxSum, subErr = AddInt64Checked(lineTaxSum, it.TaxMinor)
+		}
+		if subErr == nil && out.IsShippingInLine {
+			lineShipSum, subErr = AddInt64Checked(lineShipSum, it.LineShippingMinor)
+		}
+		if subErr == nil && out.IsSpecialHandlingInLine {
+			lineHandSum, subErr = AddInt64Checked(lineHandSum, it.LineSpecialHandlingMinor)
+		}
+		if subErr == nil && out.IsDiscountInLine {
+			lineDiscSum, subErr = AddInt64Checked(lineDiscSum, it.LineDiscountMinor)
+		}
+		if subErr != nil {
+			diags = append(diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_AMOUNT_OVERFLOW",
+				Line:     it.InvoiceLineNumber,
+				Field:    "InvoiceDetailSummary.SubtotalAmount",
+				Message:  fmt.Sprintf("Invoice line subtotal sum overflows int64 at line %d: %v", it.InvoiceLineNumber, subErr),
+			})
+		}
+	}
+
+	repSumSub, _ := parseMoneyCurrencyChecked(sum.SubtotalAmount.Money, currency, 0, "InvoiceDetailSummary.SubtotalAmount", &diags)
 	isDelete := strings.EqualFold(operation, "delete")
 	if (len(inv.HeaderOrders) > 0 || strings.EqualFold(strings.TrimSpace(hdr.HeaderIndicator.IsHeaderInvoice), "yes")) && len(out.Items) == 0 {
 		out.IsHeaderLevel = true
@@ -353,57 +400,78 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 
 	var sumTaxMin int64
 	var sumTaxDetails []TaxDetail
+	hasSumTax := sum.Tax != nil
 	if sum.Tax != nil {
 		out.TaxDescription = strings.TrimSpace(sum.Tax.Description.Text)
-		sumTaxMin, _ = parseMoneyOrWarn(sum.Tax.Money.Amount, currency, 0, "InvoiceDetailSummary.Tax", &diags)
+		sumTaxMin, _ = parseMoneyCurrencyChecked(sum.Tax.Money, currency, 0, "InvoiceDetailSummary.Tax", &diags)
 		sumTaxDetails = mapTaxDetails(sum.Tax.TaxDetails, currency, &diags, 0)
 	}
 	var shipMin, handMin, discMin, depMin int64
+	hasSumShip := sum.ShippingAmount != nil
 	if sum.ShippingAmount != nil {
-		shipMin, _ = parseMoneyOrWarn(sum.ShippingAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.ShippingAmount", &diags)
+		shipMin, _ = parseMoneyCurrencyChecked(sum.ShippingAmount.Money, currency, 0, "InvoiceDetailSummary.ShippingAmount", &diags)
 	}
+	hasSumHand := sum.SpecialHandlingAmount != nil
 	if sum.SpecialHandlingAmount != nil {
-		handMin, _ = parseMoneyOrWarn(sum.SpecialHandlingAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.SpecialHandlingAmount", &diags)
+		handMin, _ = parseMoneyCurrencyChecked(sum.SpecialHandlingAmount.Money, currency, 0, "InvoiceDetailSummary.SpecialHandlingAmount", &diags)
 	}
 	discBase := repSumSub
 	if discBase == 0 {
 		discBase = computedSub
 	}
+	hasSumDisc := sum.InvoiceDetailDiscount != nil || sum.Discount != nil
 	if sum.InvoiceDetailDiscount != nil {
 		discMin = parseDiscountAmountOrPct(sum.InvoiceDetailDiscount, discBase, currency, 0, "InvoiceDetailSummary.InvoiceDetailDiscount", opts.Rounding, &diags)
 	} else if sum.Discount != nil {
 		discMin = parseDiscountAmountOrPct(sum.Discount, discBase, currency, 0, "InvoiceDetailSummary.Discount", opts.Rounding, &diags)
 	}
 	if sum.DepositAmount != nil {
-		depMin, _ = parseMoneyOrWarn(sum.DepositAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.DepositAmount", &diags)
+		depMin, _ = parseMoneyCurrencyChecked(sum.DepositAmount.Money, currency, 0, "InvoiceDetailSummary.DepositAmount", &diags)
 	}
 
 	hasGross := strings.TrimSpace(sum.GrossAmount.Money.Amount) != ""
 	var repGrossMin int64
 	if hasGross {
-		repGrossMin, _ = parseMoneyOrWarn(sum.GrossAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.GrossAmount", &diags)
+		repGrossMin, _ = parseMoneyCurrencyChecked(sum.GrossAmount.Money, currency, 0, "InvoiceDetailSummary.GrossAmount", &diags)
 	}
 	hasNet := strings.TrimSpace(sum.NetAmount.Money.Amount) != ""
 	var repNetMin int64
 	if hasNet {
-		repNetMin, _ = parseMoneyOrWarn(sum.NetAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.NetAmount", &diags)
+		repNetMin, _ = parseMoneyCurrencyChecked(sum.NetAmount.Money, currency, 0, "InvoiceDetailSummary.NetAmount", &diags)
 	}
 	hasDue := strings.TrimSpace(sum.DueAmount.Money.Amount) != ""
 	var repDueMin int64
 	if hasDue {
-		repDueMin, _ = parseMoneyOrWarn(sum.DueAmount.Money.Amount, currency, 0, "InvoiceDetailSummary.DueAmount", &diags)
+		repDueMin, _ = parseMoneyCurrencyChecked(sum.DueAmount.Money, currency, 0, "InvoiceDetailSummary.DueAmount", &diags)
 	}
 
-	compGross, ovfErr := AddInt64Checked(computedSub, sumTaxMin)
+	effTaxMin := sumTaxMin
+	if out.IsTaxInLine && !hasSumTax {
+		effTaxMin = lineTaxSum
+	}
+	effShipMin := shipMin
+	if out.IsShippingInLine && !hasSumShip {
+		effShipMin = lineShipSum
+	}
+	effHandMin := handMin
+	if out.IsSpecialHandlingInLine && !hasSumHand {
+		effHandMin = lineHandSum
+	}
+	effDiscMin := discMin
+	if out.IsDiscountInLine && !hasSumDisc {
+		effDiscMin = lineDiscSum
+	}
+
+	compGross, ovfErr := AddInt64Checked(computedSub, effTaxMin)
 	if ovfErr == nil {
-		compGross, ovfErr = AddInt64Checked(compGross, shipMin)
+		compGross, ovfErr = AddInt64Checked(compGross, effShipMin)
 	}
 	if ovfErr == nil {
-		compGross, ovfErr = AddInt64Checked(compGross, handMin)
+		compGross, ovfErr = AddInt64Checked(compGross, effHandMin)
 	}
 	var compNet, compDue int64
 	if ovfErr == nil {
-		compNet, ovfErr = SubInt64Checked(compGross, discMin)
+		compNet, ovfErr = SubInt64Checked(compGross, effDiscMin)
 	}
 	if ovfErr == nil {
 		compDue, ovfErr = SubInt64Checked(compNet, depMin)
@@ -423,13 +491,17 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		ReportedSubtotalMinor: repSumSub,
 		ComputedSubtotalMinor: computedSub,
 		Subtotal:              FormatMinor(computedSub, currency),
+		HasTax:                hasSumTax,
 		TaxMinor:              sumTaxMin,
 		Tax:                   FormatMinor(sumTaxMin, currency),
 		TaxDetails:            sumTaxDetails,
+		HasShipping:           hasSumShip,
 		ShippingMinor:         shipMin,
 		Shipping:              FormatMinor(shipMin, currency),
+		HasSpecialHandling:    hasSumHand,
 		SpecialHandlingMinor:  handMin,
 		SpecialHandling:       FormatMinor(handMin, currency),
+		HasDiscount:           hasSumDisc,
 		DiscountMinor:         discMin,
 		Discount:              FormatMinor(discMin, currency),
 		DepositMinor:          depMin,
@@ -453,14 +525,23 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 func mapTaxDetails(list []xmlTaxDetail, currency string, diags *[]Diagnostic, line int) []TaxDetail {
 	var out []TaxDetail
 	for _, td := range list {
-		cur := strings.ToUpper(strings.TrimSpace(td.TaxAmount.Money.Currency))
+		rawTaxCur := strings.ToUpper(strings.TrimSpace(td.TaxAmount.Money.Currency))
+		cur := rawTaxCur
 		if cur == "" {
 			cur = currency
 		}
-		taxAmt, _ := parseMoneyOrWarn(td.TaxAmount.Money.Amount, cur, line, "TaxDetail.TaxAmount", diags)
+		taxAmt, _ := parseMoneyCurrencyChecked(td.TaxAmount.Money, currency, line, "TaxDetail.TaxAmount", diags)
 		var taxable int64
 		if strings.TrimSpace(td.TaxableAmount.Money.Amount) != "" {
-			taxable, _ = parseMoneyOrWarn(td.TaxableAmount.Money.Amount, cur, line, "TaxDetail.TaxableAmount", diags)
+			taxable, _ = parseMoneyCurrencyChecked(td.TaxableAmount.Money, currency, line, "TaxDetail.TaxableAmount", diags)
+		} else if rawTaxableCur := strings.ToUpper(strings.TrimSpace(td.TaxableAmount.Money.Currency)); rawTaxableCur != "" && currency != "" && rawTaxableCur != currency && diags != nil {
+			*diags = append(*diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_CURRENCY_MISMATCH",
+				Line:     line,
+				Field:    "TaxDetail.TaxableAmount.Money.currency",
+				Message:  fmt.Sprintf("TaxDetail.TaxableAmount currency %s does not match expected currency %s.", rawTaxableCur, currency),
+			})
 		}
 		var rateE4 int64
 		var rateStr string
@@ -491,6 +572,26 @@ func mapTaxDetails(list []xmlTaxDetail, currency string, diags *[]Diagnostic, li
 		})
 	}
 	return out
+}
+
+func parseMoneyCurrencyChecked(m xmlMoney, expectedCur string, line int, field string, diags *[]Diagnostic) (int64, error) {
+	rawCur := strings.ToUpper(strings.TrimSpace(m.Currency))
+	parseCur := expectedCur
+	if rawCur != "" && expectedCur != "" && rawCur != expectedCur {
+		parseCur = rawCur
+		if diags != nil {
+			*diags = append(*diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_CURRENCY_MISMATCH",
+				Line:     line,
+				Field:    field + ".Money.currency",
+				Message:  fmt.Sprintf("%s currency %s does not match expected currency %s.", field, rawCur, expectedCur),
+			})
+		}
+	} else if parseCur == "" {
+		parseCur = rawCur
+	}
+	return parseMoneyOrWarn(m.Amount, parseCur, line, field, diags)
 }
 
 func parseMoneyOrWarn(raw, currency string, line int, field string, diags *[]Diagnostic) (int64, error) {

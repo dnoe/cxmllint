@@ -15,6 +15,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25"
+
+      - name: Run cxmllint action (source)
+        id: lint-source
+        uses: ./
+        with:
+          files: |
+            conformance/testdata/02_coupa_invoice_poflip.xml
+            conformance/testdata/14_oracle_ship_notice_asn.xml
+          rounding: half_up
+          version: source
+
+      - name: Verify source action outputs
+        shell: bash
+        env:
+          CHECKED: ${{ steps.lint-source.outputs.checked }}
+          FAILED: ${{ steps.lint-source.outputs.failed }}
+        run: |
+          echo "source checked=${CHECKED} failed=${FAILED}"
+          test "${CHECKED}" = "2"
+          test "${FAILED}" = "0"
+
       - name: Run cxmllint action (latest release)
         id: lint
         uses: ./

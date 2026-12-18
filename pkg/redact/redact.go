@@ -36,15 +36,19 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 	var out bytes.Buffer
 	out.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	if prolog.HasDoctype {
-		dtdVer := prolog.DTDVersion
-		if dtdVer == "" {
-			dtdVer = "1.2.061"
+		if prolog.DoctypeDecl != "" {
+			out.WriteString(prolog.DoctypeDecl + "\n")
+		} else {
+			dtdVer := prolog.DTDVersion
+			if dtdVer == "" {
+				dtdVer = "1.2.061"
+			}
+			dtdFile := prolog.DTDFile
+			if dtdFile == "" {
+				dtdFile = "cXML.dtd"
+			}
+			out.WriteString(fmt.Sprintf(`<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/%s/%s">`+"\n", dtdVer, dtdFile))
 		}
-		dtdFile := prolog.DTDFile
-		if dtdFile == "" {
-			dtdFile = "cXML.dtd"
-		}
-		out.WriteString(fmt.Sprintf(`<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/%s/%s">`+"\n", dtdVer, dtdFile))
 	}
 
 	dec := xml.NewDecoder(bytes.NewReader(prolog.Cleaned))
@@ -55,6 +59,7 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 	var stack []string
 	var attrNameStack []string
 	var sensitiveKindStack []string
+	var nsStack [][]nsBinding
 	var charBuf strings.Builder
 	flushCharBuf := func() {
 		if charBuf.Len() == 0 {
@@ -93,22 +98,32 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 			flushCharBuf()
 			local := t.Name.Local
 			stack = append(stack, local)
+			var frameNS []nsBinding
 			attrVal := ""
 			for _, a := range t.Attr {
 				if a.Name.Local == "name" {
 					attrVal = a.Value
 				}
+				if a.Name.Space == "" && a.Name.Local == "xmlns" {
+					frameNS = append(frameNS, nsBinding{prefix: "", uri: a.Value})
+				} else if a.Name.Space == "xmlns" {
+					frameNS = append(frameNS, nsBinding{prefix: a.Name.Local, uri: a.Value})
+				}
 			}
+			nsStack = append(nsStack, frameNS)
 			attrNameStack = append(attrNameStack, attrVal)
-			sensitiveKindStack = append(sensitiveKindStack, classifySensitiveElement(local, attrVal))
+			sensitiveKindStack = append(sensitiveKindStack, classifySensitiveElement(t.Name, attrVal))
 
 			out.WriteByte('<')
-			out.WriteString(formatName(t.Name))
+			out.WriteString(formatElemName(t.Name, nsStack))
 			for _, a := range t.Attr {
-				aname := formatName(a.Name)
+				aname := formatAttrName(a.Name, nsStack)
 				aval := a.Value
 				if local == "Address" && a.Name.Local == "addressID" && aval != "" {
 					aval = "ADDR-" + shortHash(salt, aval)
+				} else if local == "PostalAddress" && a.Name.Local == "name" && aval != "" {
+					aval = "ADDR-" + shortHash(salt, aval)
+					sum.AddressesMasked++
 				}
 				out.WriteByte(' ')
 				out.WriteString(aname)
@@ -120,14 +135,15 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 
 		case xml.EndElement:
 			flushCharBuf()
+			out.WriteString("</")
+			out.WriteString(formatElemName(t.Name, nsStack))
+			out.WriteByte('>')
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
 				attrNameStack = attrNameStack[:len(attrNameStack)-1]
 				sensitiveKindStack = sensitiveKindStack[:len(sensitiveKindStack)-1]
+				nsStack = nsStack[:len(nsStack)-1]
 			}
-			out.WriteString("</")
-			out.WriteString(formatName(t.Name))
-			out.WriteByte('>')
 
 		case xml.CharData:
 			if len(stack) == 0 {
@@ -139,10 +155,21 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 	return out.Bytes(), sum, nil
 }
 
-func classifySensitiveElement(local, attrName string) string {
-	switch local {
+const xmlDSigNamespace = "http://www.w3.org/2000/09/xmldsig#"
+
+func classifySensitiveElement(name xml.Name, attrName string) string {
+	switch name.Local {
 	case "SharedSecret", "CredentialMac", "DigitalSignature":
 		return "secret"
+	case "SignatureValue", "X509Certificate", "X509SKI", "KeyValue",
+		"Modulus", "Exponent", "P", "Q", "G", "Y", "PublicKey":
+		if name.Space == "" || name.Space == xmlDSigNamespace {
+			return "secret"
+		}
+	case "X509SubjectName", "X509IssuerName":
+		if name.Space == "" || name.Space == xmlDSigNamespace {
+			return "xmldsig_contact"
+		}
 	case "Extrinsic":
 		if isSensitiveExtrinsicName(attrName) {
 			return "extrinsic"
@@ -156,6 +183,7 @@ func isSensitiveExtrinsicName(raw string) bool {
 	for _, kw := range []string{
 		"email", "user", "name", "secret", "token", "phone",
 		"password", "pwd", "pass", "key", "auth", "session", "cookie", "credential", "mac",
+		"tax", "vat", "ein", "ssn", "iban", "swift", "bic", "bank", "account", "routing", "card", "pan",
 	} {
 		if strings.Contains(name, kw) {
 			return true
@@ -170,6 +198,9 @@ func maskElementText(stack, attrs, sensitiveKinds []string, val, salt string, su
 		case "secret":
 			sum.SharedSecretsMasked++
 			return "REDACTED-SECRET"
+		case "xmldsig_contact":
+			sum.ContactsMasked++
+			return "CN=Party-" + shortHash(salt, val)
 		case "extrinsic":
 			sum.ContactsMasked++
 			return "EXT-" + shortHash(salt, val)
@@ -190,7 +221,12 @@ func maskElementText(stack, attrs, sensitiveKinds []string, val, salt string, su
 		sum.CookiesMasked++
 		return "COOKIE-" + shortHash(salt, val)
 	case "URL":
-		if parent == "BrowserFormPost" || parent == "StartPage" || parent == "SupplierSetup" {
+		low := strings.ToLower(strings.TrimSpace(val))
+		if strings.HasPrefix(low, "cid:") {
+			return val
+		}
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") ||
+			parent == "BrowserFormPost" || parent == "StartPage" || parent == "SupplierSetup" {
 			return sanitizeReturnURL(val, sum)
 		}
 	case "Email":
@@ -254,13 +290,54 @@ func sanitizeReturnURL(raw string, sum *RedactSummary) string {
 	return u.String()
 }
 
-func formatName(n xml.Name) string {
+type nsBinding struct {
+	prefix string
+	uri    string
+}
+
+func lookupPrefix(uri string, nsStack [][]nsBinding, requireNonEmpty bool) (string, bool) {
+	for i := len(nsStack) - 1; i >= 0; i-- {
+		frame := nsStack[i]
+		for j := len(frame) - 1; j >= 0; j-- {
+			if frame[j].uri == uri {
+				if requireNonEmpty && frame[j].prefix == "" {
+					continue
+				}
+				return frame[j].prefix, true
+			}
+		}
+	}
+	return "", false
+}
+
+func formatElemName(n xml.Name, nsStack [][]nsBinding) string {
 	switch n.Space {
+	case "":
+		return n.Local
 	case "http://www.w3.org/XML/1998/namespace", "xml":
 		return "xml:" + n.Local
 	case "xmlns":
 		return "xmlns:" + n.Local
 	default:
+		if p, ok := lookupPrefix(n.Space, nsStack, false); ok && p != "" {
+			return p + ":" + n.Local
+		}
+		return n.Local
+	}
+}
+
+func formatAttrName(n xml.Name, nsStack [][]nsBinding) string {
+	switch n.Space {
+	case "":
+		return n.Local
+	case "http://www.w3.org/XML/1998/namespace", "xml":
+		return "xml:" + n.Local
+	case "xmlns":
+		return "xmlns:" + n.Local
+	default:
+		if p, ok := lookupPrefix(n.Space, nsStack, true); ok && p != "" {
+			return p + ":" + n.Local
+		}
 		return n.Local
 	}
 }

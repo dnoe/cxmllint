@@ -5,15 +5,16 @@ import (
 )
 
 type xmlCXML struct {
-	XMLName   xml.Name     `xml:"cXML"`
-	PayloadID string       `xml:"payloadID,attr"`
-	Timestamp string       `xml:"timestamp,attr"`
-	Lang      string       `xml:"lang,attr"`
-	Version   string       `xml:"version,attr"`
-	Header    *xmlHeader   `xml:"Header"`
-	Request   *xmlRequest  `xml:"Request"`
-	Message   *xmlMessage  `xml:"Message"`
-	Response  *xmlResponse `xml:"Response"`
+	XMLName          xml.Name     `xml:"cXML"`
+	PayloadID        string       `xml:"payloadID,attr"`
+	Timestamp        string       `xml:"timestamp,attr"`
+	Lang             string       `xml:"lang,attr"`
+	Version          string       `xml:"version,attr"`
+	SignatureVersion string       `xml:"signatureVersion,attr"`
+	Header           *xmlHeader   `xml:"Header"`
+	Request          *xmlRequest  `xml:"Request"`
+	Message          *xmlMessage  `xml:"Message"`
+	Response         *xmlResponse `xml:"Response"`
 }
 
 type xmlHeader struct {
@@ -178,9 +179,13 @@ type xmlOrderRequestHeader struct {
 type xmlItemOut struct {
 	Quantity              string         `xml:"quantity,attr"`
 	LineNumber            string         `xml:"lineNumber,attr"`
+	ItemType              string         `xml:"itemType,attr"`
+	ParentLineNumber      string         `xml:"parentLineNumber,attr"`
 	RequestedDeliveryDate string         `xml:"requestedDeliveryDate,attr"`
 	ItemID                xmlItemID      `xml:"ItemID"`
 	ItemDetail            xmlItemDetail  `xml:"ItemDetail"`
+	Shipping              *xmlMoneyDesc  `xml:"Shipping"`
+	Tax                   *xmlTax        `xml:"Tax"`
 	Comments              xmlLangText    `xml:"Comments"`
 	Extrinsics            []xmlExtrinsic `xml:"Extrinsic"`
 }
@@ -258,8 +263,10 @@ type xmlInvoiceHeader struct {
 		IsHeaderInvoice string `xml:"isHeaderInvoice,attr"`
 	} `xml:"InvoiceDetailHeaderIndicator"`
 	LineIndicator struct {
-		IsTaxInLine      string `xml:"isTaxInLine,attr"`
-		IsShippingInLine string `xml:"isShippingInLine,attr"`
+		IsTaxInLine             string `xml:"isTaxInLine,attr"`
+		IsShippingInLine        string `xml:"isShippingInLine,attr"`
+		IsSpecialHandlingInLine string `xml:"isSpecialHandlingInLine,attr"`
+		IsDiscountInLine        string `xml:"isDiscountInLine,attr"`
 	} `xml:"InvoiceDetailLineIndicator"`
 	Partners    []xmlInvoicePartner `xml:"InvoicePartner"`
 	PaymentTerm *xmlPaymentTerm     `xml:"PaymentTerm"`
@@ -267,8 +274,14 @@ type xmlInvoiceHeader struct {
 	Extrinsics  []xmlExtrinsic      `xml:"Extrinsic"`
 }
 
+type xmlIDReference struct {
+	Domain     string `xml:"domain,attr"`
+	Identifier string `xml:"identifier,attr"`
+}
+
 type xmlInvoicePartner struct {
-	Contact xmlContact `xml:"Contact"`
+	Contact      xmlContact       `xml:"Contact"`
+	IDReferences []xmlIDReference `xml:"IdReference"`
 }
 
 type xmlInvoiceOrderInfo struct {
@@ -315,6 +328,8 @@ type xmlPriceBasisQuantity struct {
 type xmlInvoiceDetailItem struct {
 	InvoiceLineNumber string                 `xml:"invoiceLineNumber,attr"`
 	Quantity          string                 `xml:"quantity,attr"`
+	ItemType          string                 `xml:"itemType,attr"`
+	ParentLineNumber  string                 `xml:"parentLineNumber,attr"`
 	UnitOfMeasure     string                 `xml:"UnitOfMeasure"`
 	UnitPrice         xmlTotal               `xml:"UnitPrice"`
 	PriceBasisQty     *xmlPriceBasisQuantity `xml:"PriceBasisQuantity"`

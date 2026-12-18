@@ -196,9 +196,9 @@ func TestInvoiceLineShippingDiscountServiceAndHeaderOrders(t *testing.T) {
       <InvoiceDetailSummary>
         <SubtotalAmount><Money currency="USD">-100.00</Money></SubtotalAmount>
         <Tax><Money currency="USD">-8.00</Money><Description xml:lang="en">VAT</Description></Tax>
-        <GrossAmount><Money currency="USD">-108.00</Money></GrossAmount>
+        <GrossAmount><Money currency="USD">-113.00</Money></GrossAmount>
         <InvoiceDetailDiscount><Money currency="USD">-10.00</Money></InvoiceDetailDiscount>
-        <NetAmount><Money currency="USD">-98.00</Money></NetAmount>
+        <NetAmount><Money currency="USD">-103.00</Money></NetAmount>
       </InvoiceDetailSummary>
     </InvoiceDetailRequest>
   </Request>

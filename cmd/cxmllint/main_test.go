@@ -143,6 +143,17 @@ func TestCLIAndMCP(t *testing.T) {
 	if apiCode != 0 || gotCT != ctVal {
 		t.Fatalf("parse --api --content-type failed: code=%d gotCT=%q stderr=%s", apiCode, gotCT, apiErr.String())
 	}
+
+	// 6. redact --content-type unpacks multipart/related envelopes.
+	mpBody := "--b1\r\nContent-Type: text/xml; charset=utf-8\r\n\r\n" + mismatchXML + "\r\n--b1--\r\n"
+	var redOut, redErr bytes.Buffer
+	redCode := run([]string{"redact", "--content-type", ctVal}, strings.NewReader(mpBody), &redOut, &redErr, &http.Client{})
+	if redCode != 0 {
+		t.Fatalf("redact --content-type failed: code=%d stderr=%s", redCode, redErr.String())
+	}
+	if strings.Contains(redOut.String(), "SECRET-DO-NOT-PRINT") || !strings.Contains(redOut.String(), "REDACTED-SECRET") {
+		t.Fatalf("unexpected multipart redact output:\n%s", redOut.String())
+	}
 }
 
 func mustMarshalJSON(v any) string {

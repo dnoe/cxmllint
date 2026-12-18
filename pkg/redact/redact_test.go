@@ -22,7 +22,8 @@ func TestRedactPreservesMathAndMasksAllSecrets(t *testing.T) {
     <From><Credential domain="NetworkId"><Identity>AN01009998887</Identity></Credential></From>
     <To><Credential domain="DUNS"><Identity>555111222</Identity></Credential></To>
     <Sender>
-      <Credential domain="NetworkId"><Identity>AN01009998887</Identity><SharedSecret><Inner>TopSecretBuyerPass123!</Inner></SharedSecret><CredentialMac type="auth">SECRETMAC123</CredentialMac></Credential>
+      <Credential domain="NetworkId"><Identity>AN01009998887</Identity><SharedSecret><Inner>TopSecretBuyerPass123!</Inner></SharedSecret></Credential>
+      <Credential domain="NetworkId"><Identity>AN01009998887</Identity><CredentialMac type="auth">SECRETMAC123</CredentialMac></Credential>
       <UserAgent>Coupa Procurement</UserAgent>
     </Sender>
   </Header>
@@ -236,5 +237,83 @@ func TestRedactPreservesDTDCharsetAndSplits(t *testing.T) {
 	s16 := string(red16)
 	if !strings.Contains(s16, "InvoiceDetail.dtd") || strings.Contains(s16, "UTF16SECRET!") || sum16.SharedSecretsMasked != 1 {
 		t.Fatalf("unexpected UTF-16 Redact result: sum=%+v xml:\n%s", sum16, s16)
+	}
+}
+
+func TestRedactXMLDSigNamespacesURLsPostalNameAndExtrinsics(t *testing.T) {
+	raw := []byte(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE cXML PUBLIC "-//cXML//DTD cXML 1.2//EN" "http://xml.cxml.org/schemas/cXML/1.2.061/cXML.dtd">
+<cXML payloadID="dsig-1" signatureVersion="1.0" timestamp="2026-12-10T01:00:00Z">
+  <Header>
+    <From><Credential domain="D"><Identity>BUYER1</Identity></Credential></From>
+    <To><Credential domain="D"><Identity>SUPP1</Identity></Credential></To>
+    <Sender><Credential domain="D"><Identity>BUYER1</Identity><SharedSecret>TOPSECRET</SharedSecret></Credential></Sender>
+  </Header>
+  <Request deploymentMode="production">
+    <OrderRequest>
+      <OrderRequestHeader orderID="PO-1" orderDate="2026-12-10">
+        <Total><Money currency="USD">10.00</Money></Total>
+        <ShipTo>
+          <Address addressID="A1">
+            <Name xml:lang="en">HQ</Name>
+            <PostalAddress name="Secret Warehouse Name">
+              <Street>1 Main</Street><City>NYC</City><State>NY</State><PostalCode>10001</PostalCode><Country isoCountryCode="US">US</Country>
+            </PostalAddress>
+          </Address>
+        </ShipTo>
+        <Extrinsic name="Attachment"><URL>https://s3.example.com/doc.pdf?X-Amz-Signature=SECRET_SIG#frag</URL></Extrinsic>
+        <Extrinsic name="BankIBAN">DE89370400440532013000</Extrinsic>
+        <Extrinsic name="TaxVATID">VAT-99887766</Extrinsic>
+        <Extrinsic name="CostCenter">CC-4200</Extrinsic>
+      </OrderRequestHeader>
+      <ItemOut quantity="1" lineNumber="1">
+        <ItemID><SupplierPartID>PART-1</SupplierPartID></ItemID>
+        <ItemDetail><UnitPrice><Money currency="USD">10.00</Money></UnitPrice><Description xml:lang="en">Item</Description><UnitOfMeasure>EA</UnitOfMeasure></ItemDetail>
+      </ItemOut>
+    </OrderRequest>
+  </Request>
+  <ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+    <ds:SignedInfo>
+      <ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/>
+      <ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>
+      <ds:Reference URI=""><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>abc</ds:DigestValue></ds:Reference>
+    </ds:SignedInfo>
+    <ds:SignatureValue>SIGVAL_SECRET_BYTES</ds:SignatureValue>
+    <ds:KeyInfo>
+      <ds:X509Data>
+        <ds:X509SubjectName>CN=Secret Corp, E=sec@buyer.example</ds:X509SubjectName>
+        <ds:X509IssuerName>CN=Secret CA</ds:X509IssuerName>
+        <ds:X509Certificate>MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A_CERT_SECRET</ds:X509Certificate>
+      </ds:X509Data>
+      <ds:KeyValue><ds:RSAKeyValue><ds:Modulus>MODSECRET</ds:Modulus><ds:Exponent>AQAB</ds:Exponent></ds:RSAKeyValue></ds:KeyValue>
+    </ds:KeyInfo>
+  </ds:Signature>
+</cXML>`)
+	red, sum, err := redact.Redact(raw, "salt")
+	if err != nil {
+		t.Fatalf("Redact: %v", err)
+	}
+	s := string(red)
+	for _, leaked := range []string{
+		"Secret Warehouse Name", "SECRET_SIG", "frag", "DE89370400440532013000", "VAT-99887766",
+		"SIGVAL_SECRET_BYTES", "Secret Corp", "sec@buyer.example", "Secret CA", "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A_CERT_SECRET", "MODSECRET",
+	} {
+		if strings.Contains(s, leaked) {
+			t.Fatalf("redacted output leaked %q:\n%s", leaked, s)
+		}
+	}
+	for _, want := range []string{
+		`PUBLIC "-//cXML//DTD cXML 1.2//EN"`,
+		`<ds:Signature xmlns:ds="http://www.w3.org/2000/09/xmldsig#">`,
+		`</ds:Signature>`,
+		`https://s3.example.com/doc.pdf`,
+		`CC-4200`,
+	} {
+		if !strings.Contains(s, want) {
+			t.Fatalf("expected %q in redacted output:\n%s", want, s)
+		}
+	}
+	if sum.SharedSecretsMasked < 3 || sum.ContactsMasked < 4 || sum.AddressesMasked < 4 {
+		t.Fatalf("unexpected summary counts: %+v", sum)
 	}
 }

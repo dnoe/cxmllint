@@ -318,6 +318,9 @@ func TestMarshalProfileResponseAndSixDTDComplianceFixes(t *testing.T) {
 	if len(rtInv.Invoice.Items) != 2 || !rtInv.Invoice.Items[1].IsServiceItem || rtInv.Invoice.Items[1].SupplierPartID != "SVC-1" {
 		t.Fatalf("round-trip service item=%+v", rtInv.Invoice.Items)
 	}
+	if !rtInv.Invoice.Summary.Reconciled || rtInv.Invoice.Summary.ComputedNetMinor != 21400 {
+		t.Fatalf("expected reconciled round-trip invoice net=21400, got reconciled=%v net=%d diags=%+v", rtInv.Invoice.Summary.Reconciled, rtInv.Invoice.Summary.ComputedNetMinor, rtInv.Diagnostics)
+	}
 
 	// 5. Header-level invoice emits isHeaderInvoice="yes" + InvoiceDetailOrderSummary
 	hdrInvXML, err := cxml.Marshal(&cxml.Document{

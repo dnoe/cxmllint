@@ -2,6 +2,8 @@ package cxml
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/x509"
 	"encoding/xml"
 	"fmt"
 	"slices"
@@ -11,7 +13,10 @@ import (
 
 // ParseOptions configures cXML parsing and mathematical verification.
 type ParseOptions struct {
-	Rounding RoundingMode
+	Rounding                RoundingMode
+	AllowPositiveCreditMemo bool
+	TrustedCerts            []*x509.Certificate
+	TrustedKeys             []crypto.PublicKey
 }
 
 // ParseEnvelope unpacks direct XML or RFC 2387 multipart/related, enforces the DTD firewall,
@@ -58,12 +63,13 @@ func Parse(raw []byte, opts ParseOptions) (*Document, error) {
 		dtdVersion = strings.TrimSpace(root.Version)
 	}
 	doc := &Document{
-		PayloadID:  strings.TrimSpace(root.PayloadID),
-		Timestamp:  strings.TrimSpace(root.Timestamp),
-		Lang:       strings.TrimSpace(root.Lang),
-		DTDVersion: dtdVersion,
-		DTDFile:    prolog.DTDFile,
-		Header:     mapHeader(root.Header),
+		PayloadID:        strings.TrimSpace(root.PayloadID),
+		Timestamp:        strings.TrimSpace(root.Timestamp),
+		Lang:             strings.TrimSpace(root.Lang),
+		DTDVersion:       dtdVersion,
+		DTDFile:          prolog.DTDFile,
+		SignatureVersion: strings.TrimSpace(root.SignatureVersion),
+		Header:           mapHeader(root.Header),
 	}
 
 	if root.Request != nil {
@@ -82,12 +88,19 @@ func Parse(raw []byte, opts ParseOptions) (*Document, error) {
 		return nil, fmt.Errorf("%w: <cXML> must contain <Request>, <Message>, or <Response>", ErrMalformedXML)
 	}
 
+	if sigDiags := verifyXMLDSig(prolog.Cleaned, doc, opts.TrustedCerts, opts.TrustedKeys); len(sigDiags) > 0 {
+		doc.Diagnostics = append(doc.Diagnostics, sigDiags...)
+	}
+
 	if doc.Diagnostics == nil {
 		doc.ParseDiagnostics = []Diagnostic{}
 	} else {
 		doc.ParseDiagnostics = slices.Clone(doc.Diagnostics)
 	}
-	doc.Diagnostics = Audit(doc, AuditOptions{Rounding: opts.Rounding})
+	doc.Diagnostics = Audit(doc, AuditOptions{
+		Rounding:                opts.Rounding,
+		AllowPositiveCreditMemo: opts.AllowPositiveCreditMemo,
+	})
 	return doc, nil
 }
 
@@ -584,13 +597,15 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 	}
 	scale := CurrencyScale(currency)
 	hasRepTotal := strings.TrimSpace(hdr.Total.Money.Amount) != ""
-	repTotal, _ := parseMoneyOrWarn(hdr.Total.Money.Amount, currency, 0, "OrderRequestHeader.Total", &diags)
+	repTotal, _ := parseMoneyCurrencyChecked(hdr.Total.Money, currency, 0, "OrderRequestHeader.Total", &diags)
 	var shippingMin, taxMin int64
+	hasShipping := hdr.Shipping != nil
 	if hdr.Shipping != nil {
-		shippingMin, _ = parseMoneyOrWarn(hdr.Shipping.Money.Amount, currency, 0, "OrderRequestHeader.Shipping", &diags)
+		shippingMin, _ = parseMoneyCurrencyChecked(hdr.Shipping.Money, currency, 0, "OrderRequestHeader.Shipping", &diags)
 	}
+	hasTax := hdr.Tax != nil
 	if hdr.Tax != nil {
-		taxMin, _ = parseMoneyOrWarn(hdr.Tax.Money.Amount, currency, 0, "OrderRequestHeader.Tax", &diags)
+		taxMin, _ = parseMoneyCurrencyChecked(hdr.Tax.Money, currency, 0, "OrderRequestHeader.Tax", &diags)
 	}
 	payDays := 0
 	if hdr.PaymentTerm != nil {
@@ -608,8 +623,10 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 		HasReportedTotal: hasRepTotal,
 		ReportedTotalMin: repTotal,
 		ReportedTotal:    FormatMinor(repTotal, currency),
+		HasShipping:      hasShipping,
 		ShippingMinor:    shippingMin,
 		Shipping:         FormatMinor(shippingMin, currency),
+		HasTax:           hasTax,
 		TaxMinor:         taxMin,
 		Tax:              FormatMinor(taxMin, currency),
 		PaymentTermDays:  payDays,
@@ -628,12 +645,15 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 		out.Contacts = append(out.Contacts, mapContact(c))
 	}
 
-	var subMin int64
 	hasOverflow := false
 	for idx, it := range o.Items {
 		lineNo := idx + 1
 		if parsedLN, err := strconv.Atoi(strings.TrimSpace(it.LineNumber)); err == nil && parsedLN > 0 {
 			lineNo = parsedLN
+		}
+		parentLN := 0
+		if parsedParent, pErr := strconv.Atoi(strings.TrimSpace(it.ParentLineNumber)); pErr == nil && parsedParent > 0 {
+			parentLN = parsedParent
 		}
 		invalidQty := false
 		qtyE4, err := ParseDecimalE4(it.Quantity)
@@ -677,19 +697,18 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 				Field:    "ItemOut",
 				Message:  fmt.Sprintf("Order line %d amount overflows int64: %v", lineNo, mErr),
 			})
-		} else {
-			var addErr error
-			subMin, addErr = AddInt64Checked(subMin, lineMin)
-			if addErr != nil {
-				hasOverflow = true
-				diags = append(diags, Diagnostic{
-					Severity: "error",
-					Code:     "ERR_AMOUNT_OVERFLOW",
-					Line:     lineNo,
-					Field:    "OrderRequestHeader.Total",
-					Message:  fmt.Sprintf("Order subtotal overflows int64 at line %d: %v", lineNo, addErr),
-				})
-			}
+		}
+
+		var lineShipMin, lineTaxMin int64
+		var lineTaxDetails []TaxDetail
+		hasLineShip := it.Shipping != nil
+		if it.Shipping != nil {
+			lineShipMin, _ = parseMoneyCurrencyChecked(it.Shipping.Money, itemCur, lineNo, "ItemOut.Shipping", &diags)
+		}
+		hasLineTax := it.Tax != nil
+		if it.Tax != nil {
+			lineTaxMin, _ = parseMoneyCurrencyChecked(it.Tax.Money, itemCur, lineNo, "ItemOut.Tax", &diags)
+			lineTaxDetails = mapTaxDetails(it.Tax.TaxDetails, itemCur, &diags, lineNo)
 		}
 
 		unspsc, classDom := firstClassification(it.ItemDetail.Classifications)
@@ -697,6 +716,8 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 
 		out.Items = append(out.Items, OrderItem{
 			LineNumber:              lineNo,
+			ItemType:                strings.TrimSpace(it.ItemType),
+			ParentLineNumber:        parentLN,
 			HasInvalidQty:           invalidQty,
 			QuantityE4:              qtyE4,
 			Quantity:                FormatE4(qtyE4),
@@ -710,6 +731,13 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 			ComputedLineMinor:       lineMin,
 			ComputedLine:            FormatMinor(lineMin, itemCur),
 			Currency:                itemCur,
+			HasShipping:             hasLineShip,
+			ShippingMinor:           lineShipMin,
+			Shipping:                FormatMinor(lineShipMin, itemCur),
+			HasTax:                  hasLineTax,
+			TaxMinor:                lineTaxMin,
+			Tax:                     FormatMinor(lineTaxMin, itemCur),
+			TaxDetails:              lineTaxDetails,
 			RequestedDeliveryDate:   strings.TrimSpace(it.RequestedDeliveryDate),
 			SupplierPartID:          strings.TrimSpace(it.ItemID.SupplierPartID),
 			SupplierPartAuxID:       strings.TrimSpace(it.ItemID.SupplierPartAuxID),
@@ -723,11 +751,50 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 			Extrinsics:              extrinsics,
 		})
 	}
+
+	childNonZeroByParent := make(map[int]bool)
+	for _, it := range out.Items {
+		if it.ParentLineNumber > 0 && (it.ComputedLineMinor != 0 || it.ShippingMinor != 0 || it.TaxMinor != 0) {
+			childNonZeroByParent[it.ParentLineNumber] = true
+		}
+	}
+	var subMin, lineShipSum, lineTaxSum int64
+	for _, it := range out.Items {
+		if strings.EqualFold(it.ItemType, "composite") && childNonZeroByParent[it.LineNumber] {
+			continue
+		}
+		var addErr error
+		subMin, addErr = AddInt64Checked(subMin, it.ComputedLineMinor)
+		if addErr == nil {
+			lineShipSum, addErr = AddInt64Checked(lineShipSum, it.ShippingMinor)
+		}
+		if addErr == nil {
+			lineTaxSum, addErr = AddInt64Checked(lineTaxSum, it.TaxMinor)
+		}
+		if addErr != nil {
+			hasOverflow = true
+			diags = append(diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_AMOUNT_OVERFLOW",
+				Line:     it.LineNumber,
+				Field:    "OrderRequestHeader.Total",
+				Message:  fmt.Sprintf("Order subtotal overflows int64 at line %d: %v", it.LineNumber, addErr),
+			})
+		}
+	}
 	out.ComputedSubMin = subMin
 	out.ComputedSub = FormatMinor(subMin, currency)
-	totalMin, addErr := AddInt64Checked(subMin, shippingMin)
+	effectiveShipMin := shippingMin
+	if !out.HasShipping && lineShipSum != 0 {
+		effectiveShipMin = lineShipSum
+	}
+	effectiveTaxMin := taxMin
+	if !out.HasTax && lineTaxSum != 0 {
+		effectiveTaxMin = lineTaxSum
+	}
+	totalMin, addErr := AddInt64Checked(subMin, effectiveShipMin)
 	if addErr == nil {
-		totalMin, addErr = AddInt64Checked(totalMin, taxMin)
+		totalMin, addErr = AddInt64Checked(totalMin, effectiveTaxMin)
 	}
 	if addErr != nil {
 		hasOverflow = true
@@ -766,8 +833,10 @@ func mapConfirmationRequest(c *xmlConfirmationRequest) (*Confirmation, []Diagnos
 		if parsed, err := strconv.Atoi(strings.TrimSpace(it.LineNumber)); err == nil && parsed > 0 {
 			ln = parsed
 		}
+		invalidQty := false
 		qtyE4, err := ParseDecimalE4(it.Quantity)
 		if err != nil {
+			invalidQty = true
 			diags = append(diags, Diagnostic{
 				Severity: "error",
 				Code:     "ERR_INVALID_DECIMAL",
@@ -776,7 +845,8 @@ func mapConfirmationRequest(c *xmlConfirmationRequest) (*Confirmation, []Diagnos
 				Message:  fmt.Sprintf("Invalid ConfirmationItem quantity %q: %v", it.Quantity, err),
 			})
 		}
-		statusQtyE4 := qtyE4
+		invalidStatusQty := false
+		var statusQtyE4 int64
 		statusType := ""
 		estDelivery := ""
 		comments := ""
@@ -788,6 +858,7 @@ func mapConfirmationRequest(c *xmlConfirmationRequest) (*Confirmation, []Diagnos
 				if sq, sqErr := ParseDecimalE4(st.Quantity); sqErr == nil {
 					stQty = sq
 				} else {
+					invalidStatusQty = true
 					diags = append(diags, Diagnostic{
 						Severity: "error",
 						Code:     "ERR_INVALID_DECIMAL",
@@ -821,6 +892,9 @@ func mapConfirmationRequest(c *xmlConfirmationRequest) (*Confirmation, []Diagnos
 		}
 		ci := ConfirmationItem{
 			LineNumber:            ln,
+			HasInvalidQty:         invalidQty,
+			HasInvalidStatusQty:   invalidStatusQty,
+			StatusCount:           len(it.Statuses),
 			QuantityE4:            qtyE4,
 			Quantity:              FormatE4(qtyE4),
 			UnitOfMeasure:         uom,
@@ -861,6 +935,9 @@ func mapShipNoticeRequest(s *xmlShipNoticeRequest) (*ShipNotice, []Diagnostic, e
 			out.OrderID = pOrdID
 			out.OrderDate = pOrdDate
 		}
+		if out.PayloadRef == "" && pPayloadRef != "" && len(s.Portions) <= 1 {
+			out.PayloadRef = pPayloadRef
+		}
 		totalItems += len(port.Items)
 		if totalItems > MaxLineItems {
 			return nil, nil, fmt.Errorf("%w: ship notice items exceed %d", ErrTooLarge, MaxLineItems)
@@ -871,8 +948,10 @@ func mapShipNoticeRequest(s *xmlShipNoticeRequest) (*ShipNotice, []Diagnostic, e
 			if parsed, err := strconv.Atoi(strings.TrimSpace(it.LineNumber)); err == nil && parsed > 0 {
 				ln = parsed
 			}
+			invalidQty := false
 			qtyE4, err := ParseDecimalE4(it.Quantity)
 			if err != nil {
+				invalidQty = true
 				diags = append(diags, Diagnostic{
 					Severity: "error",
 					Code:     "ERR_INVALID_DECIMAL",
@@ -883,6 +962,7 @@ func mapShipNoticeRequest(s *xmlShipNoticeRequest) (*ShipNotice, []Diagnostic, e
 			}
 			item := ShipNoticeItem{
 				LineNumber:    ln,
+				HasInvalidQty: invalidQty,
 				OrderID:       pOrdID,
 				QuantityE4:    qtyE4,
 				Quantity:      FormatE4(qtyE4),

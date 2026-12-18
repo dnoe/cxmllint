@@ -9,7 +9,8 @@ import (
 
 // AuditOptions controls cXML auditing behavior.
 type AuditOptions struct {
-	Rounding RoundingMode
+	Rounding                RoundingMode
+	AllowPositiveCreditMemo bool
 }
 
 func isValidCXMLTimestamp(ts string) bool {
@@ -68,6 +69,15 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 			Code:     "WARN_INVALID_TIMESTAMP",
 			Field:    "cXML.timestamp",
 			Message:  fmt.Sprintf("cXML timestamp %q does not follow ISO 8601 format.", doc.Timestamp),
+		})
+	}
+
+	if strings.TrimSpace(doc.SignatureVersion) != "" && (doc.Signature == nil || !doc.Signature.HasSignature) {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_XMLDSIG_MISSING",
+			Field:    "cXML.signatureVersion",
+			Message:  fmt.Sprintf("cXML declares signatureVersion=%q without a <ds:Signature> element.", doc.SignatureVersion),
 		})
 	}
 
@@ -154,6 +164,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					Message:  "OrderRequestHeader requires a non-empty orderID attribute.",
 				})
 			}
+			isDelete := strings.EqualFold(ord.Type, "delete")
 			for _, it := range ord.Items {
 				if it.Currency != "" && it.Currency != ord.Currency {
 					diags = append(diags, Diagnostic{
@@ -164,17 +175,16 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 						Message:  fmt.Sprintf("Line %d currency %s does not match OrderRequest currency %s.", it.LineNumber, it.Currency, ord.Currency),
 					})
 				}
-				if it.QuantityE4 < 0 {
+				if !it.HasInvalidQty && (it.QuantityE4 < 0 || (!isDelete && it.QuantityE4 == 0)) {
 					diags = append(diags, Diagnostic{
 						Severity: "error",
 						Code:     "ERR_NEGATIVE_QUANTITY",
 						Line:     it.LineNumber,
 						Field:    "ItemOut.quantity",
-						Message:  fmt.Sprintf("Order line %d has negative quantity %s.", it.LineNumber, it.Quantity),
+						Message:  fmt.Sprintf("Order line %d quantity %s must be positive.", it.LineNumber, it.Quantity),
 					})
 				}
 			}
-			isDelete := strings.EqualFold(ord.Type, "delete")
 			if !ord.HasReportedTotal {
 				ord.Reconciled = false
 				diags = append(diags, Diagnostic{
@@ -199,6 +209,125 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 			}
 		}
 
+	case DocConfirmationRequest:
+		if conf := doc.Confirmation; conf != nil {
+			if strings.TrimSpace(conf.ConfirmID) == "" {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_CONFIRM_ID",
+					Field:    "ConfirmationHeader.confirmID",
+					Message:  "ConfirmationHeader requires a non-empty confirmID attribute.",
+				})
+			}
+			if strings.TrimSpace(conf.OrderID) == "" {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_ORDER_ID",
+					Field:    "ConfirmationRequest.OrderReference.orderID",
+					Message:  "ConfirmationRequest requires OrderReference/@orderID.",
+				})
+			}
+			for _, it := range conf.Items {
+				if !it.HasInvalidQty && it.QuantityE4 <= 0 {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_NEGATIVE_QUANTITY",
+						Line:     it.LineNumber,
+						Field:    "ConfirmationItem.quantity",
+						Message:  fmt.Sprintf("Confirmation line %d quantity %s must be positive.", it.LineNumber, it.Quantity),
+					})
+				}
+				statuses := it.Statuses
+				if len(statuses) == 0 && (it.StatusCount > 0 || it.StatusType != "" || it.StatusQuantityE4 != 0 || it.EstimatedDeliveryDate != "" || it.Comments != "") {
+					statuses = []ConfirmationStatus{{
+						Type:          it.StatusType,
+						QuantityE4:    it.StatusQuantityE4,
+						UnitOfMeasure: it.UnitOfMeasure,
+					}}
+				}
+				if len(statuses) == 0 {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_MISSING_CONFIRMATION_STATUS",
+						Line:     it.LineNumber,
+						Field:    "ConfirmationItem.ConfirmationStatus",
+						Message:  fmt.Sprintf("Confirmation line %d requires at least one ConfirmationStatus child.", it.LineNumber),
+					})
+					continue
+				}
+				var statusSum int64
+				allMatchingUOM := true
+				statusOverflow := false
+				for _, st := range statuses {
+					if !it.HasInvalidStatusQty && st.QuantityE4 < 0 {
+						diags = append(diags, Diagnostic{
+							Severity: "error",
+							Code:     "ERR_NEGATIVE_QUANTITY",
+							Line:     it.LineNumber,
+							Field:    "ConfirmationStatus.quantity",
+							Message:  fmt.Sprintf("Confirmation line %d status quantity cannot be negative.", it.LineNumber),
+						})
+					}
+					if st.UnitOfMeasure != "" && it.UnitOfMeasure != "" && !strings.EqualFold(st.UnitOfMeasure, it.UnitOfMeasure) {
+						allMatchingUOM = false
+					}
+					var sErr error
+					statusSum, sErr = AddInt64Checked(statusSum, st.QuantityE4)
+					if sErr != nil {
+						statusOverflow = true
+						diags = append(diags, Diagnostic{
+							Severity: "error",
+							Code:     "ERR_AMOUNT_OVERFLOW",
+							Line:     it.LineNumber,
+							Field:    "ConfirmationStatus.quantity",
+							Message:  fmt.Sprintf("Confirmation line %d status quantity sum overflows int64: %v", it.LineNumber, sErr),
+						})
+					}
+				}
+				if !it.HasInvalidQty && !it.HasInvalidStatusQty && !statusOverflow && allMatchingUOM && statusSum != it.QuantityE4 {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_CONFIRMATION_QTY_MISMATCH",
+						Line:     it.LineNumber,
+						Field:    "ConfirmationItem.ConfirmationStatus.quantity",
+						Message: fmt.Sprintf(
+							"Confirmation line %d status quantities sum to %s, differing from ConfirmationItem quantity %s.",
+							it.LineNumber, FormatE4(statusSum), FormatE4(it.QuantityE4),
+						),
+					})
+				}
+			}
+		}
+
+	case DocShipNoticeRequest:
+		if sn := doc.ShipNotice; sn != nil {
+			if strings.TrimSpace(sn.ShipmentID) == "" {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_SHIPMENT_ID",
+					Field:    "ShipNoticeHeader.shipmentID",
+					Message:  "ShipNoticeHeader requires a non-empty shipmentID attribute.",
+				})
+			}
+			items := sn.Items
+			if len(items) == 0 && len(sn.Portions) > 0 {
+				for _, p := range sn.Portions {
+					items = append(items, p.Items...)
+				}
+			}
+			for _, it := range items {
+				if !it.HasInvalidQty && it.QuantityE4 <= 0 {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_NEGATIVE_QUANTITY",
+						Line:     it.LineNumber,
+						Field:    "ShipNoticeItem.quantity",
+						Message:  fmt.Sprintf("ShipNotice line %d quantity %s must be positive.", it.LineNumber, it.Quantity),
+					})
+				}
+			}
+		}
+
 	case DocInvoiceDetailRequest:
 		if inv := doc.Invoice; inv != nil {
 			isCredit := strings.EqualFold(inv.Purpose, "creditMemo") || strings.EqualFold(inv.Purpose, "lineLevelCreditMemo")
@@ -211,6 +340,17 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					Message:  "InvoiceDetailRequestHeader requires a non-empty invoiceID attribute.",
 				})
 			}
+			reconciled := !hasOverflow
+			hasDoubleNeg := false
+			hasNegLine := false
+			childNonZeroByParent := make(map[int]bool)
+			for _, it := range inv.Items {
+				if it.ParentLineNumber > 0 && (it.ReportedSubtotalMinor != 0 || it.TaxMinor != 0 || it.LineShippingMinor != 0 || it.LineSpecialHandlingMinor != 0 || it.LineDiscountMinor != 0) {
+					childNonZeroByParent[it.ParentLineNumber] = true
+				}
+			}
+			var lineTaxSum, lineShipSum, lineHandSum, lineDiscSum int64
+			var hasItemTax, hasItemShip, hasItemHand, hasItemDisc bool
 			for _, it := range inv.Items {
 				if it.Currency != "" && it.Currency != inv.Currency {
 					diags = append(diags, Diagnostic{
@@ -222,7 +362,11 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					})
 				}
 				unitPriceNeg := it.UnitPriceE8 < 0 || (it.UnitPriceE8 == 0 && it.UnitPriceE4 < 0)
+				if it.ReportedSubtotalMinor < 0 || it.QuantityE4 < 0 || unitPriceNeg {
+					hasNegLine = true
+				}
 				if !it.HasInvalidQty && it.QuantityE4 < 0 && unitPriceNeg {
+					hasDoubleNeg = true
 					diags = append(diags, Diagnostic{
 						Severity: "error",
 						Code:     "ERR_DOUBLE_NEGATIVE_CREDIT",
@@ -264,6 +408,39 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 							FormatMinor(it.ComputedSubtotalMinor, it.Currency),
 						),
 					})
+				}
+				if len(it.TaxDetails) > 0 {
+					var tdSum int64
+					var tdErr error
+					for _, td := range it.TaxDetails {
+						tdSum, tdErr = AddInt64Checked(tdSum, td.TaxAmountMinor)
+						if tdErr != nil {
+							break
+						}
+					}
+					if tdErr != nil {
+						hasOverflow = true
+						reconciled = false
+						diags = append(diags, Diagnostic{
+							Severity: "error",
+							Code:     "ERR_AMOUNT_OVERFLOW",
+							Line:     it.InvoiceLineNumber,
+							Field:    "InvoiceDetailItem.Tax.TaxDetail",
+							Message:  fmt.Sprintf("Line %d TaxDetail amounts overflow int64: %v", it.InvoiceLineNumber, tdErr),
+						})
+					} else if tdSum != it.TaxMinor {
+						reconciled = false
+						diags = append(diags, Diagnostic{
+							Severity: "error",
+							Code:     "ERR_LINE_TAX_MISMATCH",
+							Line:     it.InvoiceLineNumber,
+							Field:    "InvoiceDetailItem.Tax",
+							Message: fmt.Sprintf(
+								"Line %d Tax (%s) differs from sum of TaxDetail entries (%s).",
+								it.InvoiceLineNumber, FormatMinor(it.TaxMinor, it.Currency), FormatMinor(tdSum, it.Currency),
+							),
+						})
+					}
 				}
 				expectedGross, gErr := AddInt64Checked(it.ReportedSubtotalMinor, it.TaxMinor)
 				if gErr == nil {
@@ -327,21 +504,124 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 						})
 					}
 				}
+
+				if !(strings.EqualFold(it.ItemType, "composite") && childNonZeroByParent[it.InvoiceLineNumber]) {
+					if it.HasTax || it.TaxMinor != 0 || len(it.TaxDetails) > 0 {
+						hasItemTax = true
+						lineTaxSum, _ = AddInt64Checked(lineTaxSum, it.TaxMinor)
+					}
+					if it.HasLineShipping || it.LineShippingMinor != 0 {
+						hasItemShip = true
+						lineShipSum, _ = AddInt64Checked(lineShipSum, it.LineShippingMinor)
+					}
+					if it.HasLineSpecialHandling || it.LineSpecialHandlingMinor != 0 {
+						hasItemHand = true
+						lineHandSum, _ = AddInt64Checked(lineHandSum, it.LineSpecialHandlingMinor)
+					}
+					if it.HasLineDiscount || it.LineDiscountMinor != 0 {
+						hasItemDisc = true
+						lineDiscSum, _ = AddInt64Checked(lineDiscSum, it.LineDiscountMinor)
+					}
+				}
 			}
 
 			sum := &inv.Summary
-			if strings.EqualFold(inv.Purpose, "creditMemo") && sum.ComputedSubtotalMinor > 0 && !(isDelete && len(inv.Items) == 0) {
+			if len(sum.TaxDetails) > 0 {
+				var tdSum int64
+				var tdErr error
+				for _, td := range sum.TaxDetails {
+					tdSum, tdErr = AddInt64Checked(tdSum, td.TaxAmountMinor)
+					if tdErr != nil {
+						break
+					}
+				}
+				if tdErr != nil {
+					hasOverflow = true
+					reconciled = false
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_AMOUNT_OVERFLOW",
+						Field:    "InvoiceDetailSummary.Tax.TaxDetail",
+						Message:  fmt.Sprintf("Summary TaxDetail amounts overflow int64: %v", tdErr),
+					})
+				} else if tdSum != sum.TaxMinor {
+					reconciled = false
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_SUMMARY_TAX_MISMATCH",
+						Field:    "InvoiceDetailSummary.Tax",
+						Message: fmt.Sprintf(
+							"Summary Tax (%s) differs from sum of TaxDetail entries (%s).",
+							FormatMinor(sum.TaxMinor, sum.Currency), FormatMinor(tdSum, sum.Currency),
+						),
+					})
+				}
+			}
+			if inv.IsTaxInLine && hasItemTax && sum.HasTax && lineTaxSum != sum.TaxMinor {
+				reconciled = false
 				diags = append(diags, Diagnostic{
 					Severity: "error",
-					Code:     "ERR_CREDIT_MEMO_POSITIVE_SUBTOTAL",
-					Field:    "InvoiceDetailSummary.SubtotalAmount",
+					Code:     "ERR_SUMMARY_TAX_MISMATCH",
+					Field:    "InvoiceDetailSummary.Tax",
 					Message: fmt.Sprintf(
-						"Credit memo invoice %q has positive computed subtotal %s; credit memo totals must be negative or zero.",
-						inv.InvoiceID, FormatMinor(sum.ComputedSubtotalMinor, sum.Currency),
+						"Summary Tax (%s) differs from sum of line-item taxes (%s).",
+						FormatMinor(sum.TaxMinor, sum.Currency), FormatMinor(lineTaxSum, sum.Currency),
 					),
 				})
 			}
-			reconciled := !hasOverflow
+			if inv.IsShippingInLine && hasItemShip && sum.HasShipping && lineShipSum != sum.ShippingMinor {
+				reconciled = false
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_SUMMARY_SHIPPING_MISMATCH",
+					Field:    "InvoiceDetailSummary.ShippingAmount",
+					Message: fmt.Sprintf(
+						"Summary ShippingAmount (%s) differs from sum of line-item shipping (%s).",
+						FormatMinor(sum.ShippingMinor, sum.Currency), FormatMinor(lineShipSum, sum.Currency),
+					),
+				})
+			}
+			if inv.IsSpecialHandlingInLine && hasItemHand && sum.HasSpecialHandling && lineHandSum != sum.SpecialHandlingMinor {
+				reconciled = false
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_SUMMARY_HANDLING_MISMATCH",
+					Field:    "InvoiceDetailSummary.SpecialHandlingAmount",
+					Message: fmt.Sprintf(
+						"Summary SpecialHandlingAmount (%s) differs from sum of line-item handling (%s).",
+						FormatMinor(sum.SpecialHandlingMinor, sum.Currency), FormatMinor(lineHandSum, sum.Currency),
+					),
+				})
+			}
+			if inv.IsDiscountInLine && hasItemDisc && sum.HasDiscount && lineDiscSum != sum.DiscountMinor {
+				reconciled = false
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_SUMMARY_DISCOUNT_MISMATCH",
+					Field:    "InvoiceDetailSummary.InvoiceDetailDiscount",
+					Message: fmt.Sprintf(
+						"Summary discount (%s) differs from sum of line-item discounts (%s).",
+						FormatMinor(sum.DiscountMinor, sum.Currency), FormatMinor(lineDiscSum, sum.Currency),
+					),
+				})
+			}
+
+			if strings.EqualFold(inv.Purpose, "creditMemo") && sum.ComputedSubtotalMinor > 0 && !(isDelete && len(inv.Items) == 0) {
+				if !opts.AllowPositiveCreditMemo || hasDoubleNeg || hasNegLine {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_CREDIT_MEMO_POSITIVE_SUBTOTAL",
+						Field:    "InvoiceDetailSummary.SubtotalAmount",
+						Message: fmt.Sprintf(
+							"Credit memo invoice %q has positive computed subtotal %s; credit memo totals must be negative or zero.",
+							inv.InvoiceID, FormatMinor(sum.ComputedSubtotalMinor, sum.Currency),
+						),
+					})
+				}
+			}
+			if hasOverflow {
+				reconciled = false
+			}
 			if !((inv.IsHeaderLevel || isDelete) && len(inv.Items) == 0) && sum.ReportedSubtotalMinor != sum.ComputedSubtotalMinor {
 				reconciled = false
 				diags = append(diags, Diagnostic{
