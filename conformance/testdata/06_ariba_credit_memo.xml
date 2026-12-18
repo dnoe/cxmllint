@@ -4,16 +4,16 @@
   <Header>
     <From><Credential domain="NetworkId"><Identity>AN01000001234</Identity></Credential></From>
     <To><Credential domain="NetworkId"><Identity>AN01000009999</Identity></Credential></To>
-    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>cm-sec</SharedSecret></Credential></Sender>
+    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>cm-sec</SharedSecret></Credential><UserAgent>Ariba Supplier</UserAgent></Sender>
   </Header>
   <Request deploymentMode="production">
     <InvoiceDetailRequest>
       <InvoiceDetailRequestHeader invoiceID="CM-2026-06" purpose="creditMemo" operation="new" invoiceDate="2026-12-10">
         <InvoiceDetailHeaderIndicator/>
-        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+        <InvoiceDetailLineIndicator/>
       </InvoiceDetailRequestHeader>
       <InvoiceDetailOrder>
-        <InvoiceDetailOrderInfo><OrderReference orderID="PO-2026-8801"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-2026-8801"><DocumentReference payloadID="ord-ariba-01@buyer.example.com"/></OrderReference></InvoiceDetailOrderInfo>
         <InvoiceDetailItem invoiceLineNumber="1" quantity="-2">
           <UnitOfMeasure>EA</UnitOfMeasure>
           <UnitPrice><Money currency="USD">25.00</Money></UnitPrice>
@@ -23,7 +23,7 @@
       </InvoiceDetailOrder>
       <InvoiceDetailSummary>
         <SubtotalAmount><Money currency="USD">-50.00</Money></SubtotalAmount>
-        <Tax><Money currency="USD">-4.00</Money></Tax>
+        <Tax><Money currency="USD">-4.00</Money><Description xml:lang="en-US">Tax</Description></Tax>
         <NetAmount><Money currency="USD">-54.00</Money></NetAmount>
       </InvoiceDetailSummary>
     </InvoiceDetailRequest>

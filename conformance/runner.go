@@ -519,8 +519,17 @@ func RunBuyerSimulation(cfg SimConfig) (*SimResult, error) {
 			Type:             "new",
 			OrderType:        "regular",
 			Currency:         "USD",
+			HasReportedTotal: true,
 			ReportedTotalMin: 9100,
 			ComputedTotalMin: 9100,
+			BillTo: &cxml.Address{
+				Name:    "Buyer Accounts Payable",
+				Street:  []string{"100 Market St"},
+				City:    "Pittsburgh",
+				State:   "PA",
+				Postal:  "15222",
+				Country: "US",
+			},
 			Items: []cxml.OrderItem{{
 				LineNumber:     1,
 				QuantityE4:     20000,

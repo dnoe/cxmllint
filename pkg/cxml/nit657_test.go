@@ -50,7 +50,7 @@ func TestCredentialMacAlgorithmsValidationAndRoundTrip(t *testing.T) {
 	created := now.Add(-1 * time.Minute).Format(time.RFC3339)
 	expires := now.Add(15 * time.Minute).Format(time.RFC3339)
 
-	for _, alg := range []string{"HMAC-SHA1-96", "HMAC-MD5-96", "HMAC-SHA256-128", "HMAC-SHA256"} {
+	for _, alg := range []string{"HMAC-SHA1-96", "HMAC-SHA256-128", "HMAC-SHA256"} {
 		t.Run(alg, func(t *testing.T) {
 			macVal, err := cxml.ComputeCredentialMac(alg, "ariba-secret-1", "NetworkId", "AN01000001234", "AribaNetworkUserId", "sysadmin@ariba.com", created, expires)
 			if err != nil {
@@ -118,6 +118,25 @@ func TestCredentialMacAlgorithmsValidationAndRoundTrip(t *testing.T) {
 
 	if _, err := cxml.ComputeCredentialMac("HMAC-SHA1-96", "sec", "NetworkId", "BAD\x00ID", "NetworkId", "S", created, expires); !errors.Is(err, cxml.ErrInvalidCredentialMac) {
 		t.Fatalf("null byte err=%v, want ErrInvalidCredentialMac", err)
+	}
+	if _, err := cxml.ComputeCredentialMac("", "sec", "NetworkId", "A", "NetworkId", "B", created, expires); !errors.Is(err, cxml.ErrInvalidCredentialMac) {
+		t.Fatalf("empty algorithm err=%v, want ErrInvalidCredentialMac", err)
+	}
+	if _, err := cxml.ComputeCredentialMac("HMAC-MD5-96", "sec", "NetworkId", "A", "NetworkId", "B", created, expires); !errors.Is(err, cxml.ErrInvalidCredentialMac) {
+		t.Fatalf("HMAC-MD5-96 err=%v, want ErrInvalidCredentialMac", err)
+	}
+	if _, err := cxml.ComputeCredentialMac("HMAC-SHA256", "sec", "", "A", "NetworkId", "B", created, expires); !errors.Is(err, cxml.ErrInvalidCredentialMac) {
+		t.Fatalf("blank domain err=%v, want ErrInvalidCredentialMac", err)
+	}
+	noTZMac := &cxml.CredentialMac{
+		Type:           "FromSenderCredentials",
+		Algorithm:      "HMAC-SHA256",
+		CreationDate:   "2026-12-10T11:59:00",
+		ExpirationDate: expires,
+		Value:          "AAAA",
+	}
+	if err := cxml.VerifyCredentialMac(noTZMac, "sec", "NetworkId", "A", "NetworkId", "B", now); !errors.Is(err, cxml.ErrInvalidCredentialMac) {
+		t.Fatalf("timezoneless creationDate err=%v, want ErrInvalidCredentialMac", err)
 	}
 }
 

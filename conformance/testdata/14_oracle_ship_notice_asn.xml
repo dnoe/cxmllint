@@ -4,7 +4,7 @@
   <Header>
     <From><Credential domain="DUNS"><Identity>555000111</Identity></Credential></From>
     <To><Credential domain="DUNS"><Identity>999000222</Identity></Credential></To>
-    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>ora-sec</SharedSecret></Credential></Sender>
+    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>ora-sec</SharedSecret></Credential><UserAgent>Oracle ASN</UserAgent></Sender>
   </Header>
   <Request deploymentMode="production">
     <ShipNoticeRequest>
@@ -14,7 +14,7 @@
         <ShipmentIdentifier>1Z999AA10123456784</ShipmentIdentifier>
       </ShipControl>
       <ShipNoticePortion>
-        <OrderReference orderID="PO-2026-8801" orderDate="2026-12-10"/>
+        <OrderReference orderID="PO-2026-8801" orderDate="2026-12-10"><DocumentReference payloadID="ord-ariba-01@buyer.example.com"/></OrderReference>
         <ShipNoticeItem lineNumber="1" quantity="2.5">
           <UnitOfMeasure>PK</UnitOfMeasure>
         </ShipNoticeItem>

@@ -8,16 +8,16 @@ Content-ID: <root@cxml.org>
   <Header>
     <From><Credential domain="DUNS"><Identity>555000111</Identity></Credential></From>
     <To><Credential domain="DUNS"><Identity>999000222</Identity></Credential></To>
-    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>mime-sec</SharedSecret></Credential></Sender>
+    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>mime-sec</SharedSecret></Credential><UserAgent>Coupa Supplier</UserAgent></Sender>
   </Header>
   <Request deploymentMode="production">
     <InvoiceDetailRequest>
       <InvoiceDetailRequestHeader invoiceID="INV-MIME-09" purpose="standard" operation="new" invoiceDate="2026-12-10">
         <InvoiceDetailHeaderIndicator/>
-        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+        <InvoiceDetailLineIndicator/>
       </InvoiceDetailRequestHeader>
       <InvoiceDetailOrder>
-        <InvoiceDetailOrderInfo><OrderReference orderID="PO-MIME-09"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-MIME-09"><DocumentReference payloadID="po-mime-09"/></OrderReference></InvoiceDetailOrderInfo>
         <InvoiceDetailItem invoiceLineNumber="1" quantity="2">
           <UnitOfMeasure>EA</UnitOfMeasure>
           <UnitPrice><Money currency="USD">75.00</Money></UnitPrice>
@@ -27,7 +27,7 @@ Content-ID: <root@cxml.org>
       </InvoiceDetailOrder>
       <InvoiceDetailSummary>
         <SubtotalAmount><Money currency="USD">150.00</Money></SubtotalAmount>
-        <Tax><Money currency="USD">12.00</Money></Tax>
+        <Tax><Money currency="USD">12.00</Money><Description xml:lang="en-US">Tax</Description></Tax>
         <NetAmount><Money currency="USD">162.00</Money></NetAmount>
       </InvoiceDetailSummary>
     </InvoiceDetailRequest>

@@ -30,7 +30,7 @@ cxmllint redact prod_order.xml -o safe_fixture.xml
 cxmllint sim --url http://127.0.0.1:8080/v1/inbound/tnt_dev/cxml --secret dev-secret --json
 
 # Optional hosted API bridge (https://api.cxmlhook.dev)
-export CXMLHOOK_API_KEY="cxml_live_..."
+export CXMLHOOK_API_KEY="cxl_live_..."
 cxmllint parse --api --profile coupa invoice.xml
 cxmllint generate --api --profile ariba order.json
 

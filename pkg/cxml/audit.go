@@ -80,6 +80,14 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 			Message:  fmt.Sprintf("cXML declares signatureVersion=%q without a <ds:Signature> element.", doc.SignatureVersion),
 		})
 	}
+	if dtdFile := strings.TrimSpace(doc.DTDFile); dtdFile != "" && doc.DocType != "" && doc.DocType != DocUnsupported && !DTDSupportsDocType(dtdFile, doc.DocType) {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_DTD_DOCTYPE_MISMATCH",
+			Field:    "DOCTYPE",
+			Message:  fmt.Sprintf("Declared DOCTYPE DTD %q does not define %s; expected %s.", dtdFile, doc.DocType, ExpectedDTDFile(doc.DocType)),
+		})
+	}
 
 	switch doc.DocType {
 	case DocPunchOutSetupRequest:
@@ -338,6 +346,14 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					Code:     "ERR_MISSING_INVOICE_ID",
 					Field:    "InvoiceDetailRequestHeader.invoiceID",
 					Message:  "InvoiceDetailRequestHeader requires a non-empty invoiceID attribute.",
+				})
+			}
+			if len(inv.InvalidLineIndicatorAttrs) > 0 {
+				diags = append(diags, Diagnostic{
+					Severity: "warning",
+					Code:     "WARN_DTD_LINE_INDICATOR",
+					Field:    "InvoiceDetailRequestHeader.InvoiceDetailLineIndicator",
+					Message:  fmt.Sprintf("InvoiceDetailLineIndicator attributes (%s) only permit \"yes\" in InvoiceDetail.dtd; omit attributes instead of setting \"no\".", strings.Join(inv.InvalidLineIndicatorAttrs, ", ")),
 				})
 			}
 			reconciled := !hasOverflow
@@ -679,4 +695,33 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 	}
 
 	return diags
+}
+
+// ExpectedDTDFile returns the canonical cXML 1.2 DTD filename for dt.
+func ExpectedDTDFile(dt DocType) string {
+	switch dt {
+	case DocInvoiceDetailRequest:
+		return "InvoiceDetail.dtd"
+	case DocConfirmationRequest, DocShipNoticeRequest:
+		return "Fulfill.dtd"
+	default:
+		return "cXML.dtd"
+	}
+}
+
+// DTDSupportsDocType reports whether the given cXML 1.2 DTD filename defines dt.
+func DTDSupportsDocType(dtdFile string, dt DocType) bool {
+	dtd := strings.ToLower(strings.TrimSpace(dtdFile))
+	switch dt {
+	case DocInvoiceDetailRequest:
+		return dtd == "invoicedetail.dtd"
+	case DocConfirmationRequest, DocShipNoticeRequest:
+		return dtd == "fulfill.dtd"
+	case DocProfileRequest:
+		return dtd == "cxml.dtd"
+	case DocOrderRequest, DocPunchOutSetupRequest, DocPunchOutOrderMessage, DocPunchOutSetupResponse, DocStatusUpdateRequest, DocResponse:
+		return dtd == "cxml.dtd" || dtd == "fulfill.dtd" || dtd == "invoicedetail.dtd"
+	default:
+		return false
+	}
 }

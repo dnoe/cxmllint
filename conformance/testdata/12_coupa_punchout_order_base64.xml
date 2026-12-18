@@ -4,7 +4,7 @@
   <Header>
     <From><Credential domain="DUNS"><Identity>555000111</Identity></Credential></From>
     <To><Credential domain="DUNS"><Identity>999000222</Identity></Credential></To>
-    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>coupa-sec</SharedSecret></Credential></Sender>
+    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>coupa-sec</SharedSecret></Credential><UserAgent>Supplier Catalog</UserAgent></Sender>
   </Header>
   <Message deploymentMode="production">
     <PunchOutOrderMessage>

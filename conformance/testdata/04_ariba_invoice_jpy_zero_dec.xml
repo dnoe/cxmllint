@@ -4,16 +4,16 @@
   <Header>
     <From><Credential domain="NetworkId"><Identity>AN01000001234</Identity></Credential></From>
     <To><Credential domain="NetworkId"><Identity>AN01000009999</Identity></Credential></To>
-    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>jpy-sec</SharedSecret></Credential></Sender>
+    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>jpy-sec</SharedSecret></Credential><UserAgent>Ariba Supplier</UserAgent></Sender>
   </Header>
   <Request deploymentMode="production">
     <InvoiceDetailRequest>
       <InvoiceDetailRequestHeader invoiceID="INV-JPY-04" purpose="standard" operation="new" invoiceDate="2026-12-10">
         <InvoiceDetailHeaderIndicator/>
-        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+        <InvoiceDetailLineIndicator/>
       </InvoiceDetailRequestHeader>
       <InvoiceDetailOrder>
-        <InvoiceDetailOrderInfo><OrderReference orderID="PO-JPY-1"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-JPY-1"><DocumentReference payloadID="po-jpy-1"/></OrderReference></InvoiceDetailOrderInfo>
         <InvoiceDetailItem invoiceLineNumber="1" quantity="5">
           <UnitOfMeasure>EA</UnitOfMeasure>
           <UnitPrice><Money currency="JPY">1250</Money></UnitPrice>
@@ -23,7 +23,7 @@
       </InvoiceDetailOrder>
       <InvoiceDetailSummary>
         <SubtotalAmount><Money currency="JPY">6250</Money></SubtotalAmount>
-        <Tax><Money currency="JPY">625</Money></Tax>
+        <Tax><Money currency="JPY">625</Money><Description xml:lang="en">Consumption Tax</Description></Tax>
         <NetAmount><Money currency="JPY">6875</Money></NetAmount>
       </InvoiceDetailSummary>
     </InvoiceDetailRequest>

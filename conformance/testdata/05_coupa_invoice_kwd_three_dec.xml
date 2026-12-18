@@ -4,16 +4,16 @@
   <Header>
     <From><Credential domain="DUNS"><Identity>111222333</Identity></Credential></From>
     <To><Credential domain="DUNS"><Identity>444555666</Identity></Credential></To>
-    <Sender><Credential domain="DUNS"><Identity>111222333</Identity><SharedSecret>kwd-sec</SharedSecret></Credential></Sender>
+    <Sender><Credential domain="DUNS"><Identity>111222333</Identity><SharedSecret>kwd-sec</SharedSecret></Credential><UserAgent>Coupa Supplier</UserAgent></Sender>
   </Header>
   <Request deploymentMode="production">
     <InvoiceDetailRequest>
       <InvoiceDetailRequestHeader invoiceID="INV-KWD-05" purpose="standard" operation="new" invoiceDate="2026-12-10">
         <InvoiceDetailHeaderIndicator/>
-        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+        <InvoiceDetailLineIndicator/>
       </InvoiceDetailRequestHeader>
       <InvoiceDetailOrder>
-        <InvoiceDetailOrderInfo><OrderReference orderID="PO-KWD-5"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-KWD-5"><DocumentReference payloadID="po-kwd-5"/></OrderReference></InvoiceDetailOrderInfo>
         <InvoiceDetailItem invoiceLineNumber="1" quantity="2">
           <UnitOfMeasure>EA</UnitOfMeasure>
           <UnitPrice><Money currency="KWD">12.345</Money></UnitPrice>
@@ -23,7 +23,7 @@
       </InvoiceDetailOrder>
       <InvoiceDetailSummary>
         <SubtotalAmount><Money currency="KWD">24.690</Money></SubtotalAmount>
-        <Tax><Money currency="KWD">0.000</Money></Tax>
+        <Tax><Money currency="KWD">0.000</Money><Description xml:lang="en-US">Tax</Description></Tax>
         <NetAmount><Money currency="KWD">24.690</Money></NetAmount>
       </InvoiceDetailSummary>
     </InvoiceDetailRequest>

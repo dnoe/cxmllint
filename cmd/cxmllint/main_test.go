@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -159,4 +161,78 @@ func TestCLIAndMCP(t *testing.T) {
 func mustMarshalJSON(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+func TestNIT822FlagPermutationMultiFileOCIAndFormatting(t *testing.T) {
+	dir := t.TempDir()
+	validXMLPath := filepath.Join(dir, "valid.xml")
+	badXMLPath := filepath.Join(dir, "bad.xml")
+	ociPath := filepath.Join(dir, "cart.oci")
+	outRedactPath := filepath.Join(dir, "safe.xml")
+
+	validXML := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/1.2.061/cXML.dtd">` +
+		`<cXML payloadID="ok-1" timestamp="2026-12-10T01:00:00Z">` +
+		`<Header><From><Credential domain="DUNS"><Identity>1</Identity></Credential></From><To><Credential domain="DUNS"><Identity>2</Identity></Credential></To><Sender><Credential domain="DUNS"><Identity>1</Identity><SharedSecret>SECRET-VAL</SharedSecret></Credential><UserAgent>Test</UserAgent></Sender></Header>` +
+		`<Request><OrderRequest><OrderRequestHeader orderID="PO1" orderDate="2026-12-10"><Total><Money currency="USD">10.00</Money></Total><BillTo><Address><Name xml:lang="en">AP</Name></Address></BillTo></OrderRequestHeader><ItemOut quantity="1" lineNumber="1"><ItemID><SupplierPartID>A</SupplierPartID></ItemID><ItemDetail><UnitPrice><Money currency="USD">10.00</Money></UnitPrice><Description xml:lang="en">A</Description><UnitOfMeasure>EA</UnitOfMeasure></ItemDetail></ItemOut></OrderRequest></Request></cXML>`
+	badXML := strings.ReplaceAll(validXML, "<Money currency=\"USD\">10.00</Money></Total>", "<Money currency=\"USD\">99.00</Money></Total>")
+	ociRaw := "HOOK_URL=https://sap.example.com/oci\nOCI_VERSION=4.0\nNEW_ITEM-DESCRIPTION[1]=Safety Helmet\nNEW_ITEM-QUANTITY[1]=2\nNEW_ITEM-UNIT[1]=EACH\nNEW_ITEM-PRICE[1]=0.00255\nNEW_ITEM-CURRENCY[1]=USD\n"
+
+	for path, body := range map[string]string{validXMLPath: validXML, badXMLPath: badXML, ociPath: ociRaw} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Trailing flags: redact file.xml -o out.xml
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"redact", validXMLPath, "-o", outRedactPath}, strings.NewReader(""), &out, &errBuf, &http.Client{}); code != 0 {
+		t.Fatalf("redact trailing -o failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	redactedBytes, err := os.ReadFile(outRedactPath)
+	if err != nil {
+		t.Fatalf("expected %s to be written: %v", outRedactPath, err)
+	}
+	if strings.Contains(string(redactedBytes), "SECRET-VAL") || !strings.Contains(string(redactedBytes), "REDACTED-SECRET") {
+		t.Fatalf("unexpected redacted file content:\n%s", string(redactedBytes))
+	}
+
+	// 2. Trailing flags: explain HUR --json
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"explain", "HUR", "--json"}, strings.NewReader(""), &out, &errBuf, &http.Client{}); code != 0 {
+		t.Fatalf("explain trailing --json failed: code=%d stderr=%s", code, errBuf.String())
+	}
+	var expJSON map[string]any
+	if err := json.Unmarshal(out.Bytes(), &expJSON); err != nil || expJSON["query"] != "HUR" {
+		t.Fatalf("unexpected explain JSON: %s (%v)", out.String(), err)
+	}
+
+	// 3. Reject multiple positional args in redact/parse
+	errBuf.Reset()
+	if code := run([]string{"redact", validXMLPath, badXMLPath}, strings.NewReader(""), &out, &errBuf, &http.Client{}); code != 2 {
+		t.Fatalf("expected code=2 on extra redact file arg, got %d", code)
+	}
+
+	// 4. Multi-file check: valid + bad must exit 1 and check file #2.
+	out.Reset()
+	errBuf.Reset()
+	code := run([]string{"check", validXMLPath, badXMLPath}, strings.NewReader(""), &out, &errBuf, &http.Client{})
+	if code != 1 {
+		t.Fatalf("multi-file check with bad second file exited %d, want 1", code)
+	}
+	if strings.Contains(out.String(), "(line 0)") || !strings.Contains(out.String(), "OrderRequestHeader.Total") {
+		t.Fatalf("diagnostic formatting did not omit (line 0) or include Field:\n%s", out.String())
+	}
+
+	// 5. .oci check (warnings only, 5dp price allowed, item line N shown without XML line=0)
+	out.Reset()
+	errBuf.Reset()
+	code = run([]string{"check", ociPath}, strings.NewReader(""), &out, &errBuf, &http.Client{})
+	if code != 0 {
+		t.Fatalf("oci check exited %d, stderr=%s stdout=%s", code, errBuf.String(), out.String())
+	}
+	if !strings.Contains(out.String(), "WARN_OCI_FIELD_TRUNCATED") || !strings.Contains(out.String(), "item line 1") {
+		t.Fatalf("expected WARN_OCI_FIELD_TRUNCATED with item line 1 in:\n%s", out.String())
+	}
 }

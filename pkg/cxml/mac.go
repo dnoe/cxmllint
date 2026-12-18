@@ -3,7 +3,6 @@ package cxml
 import (
 	"bytes"
 	"crypto/hmac"
-	"crypto/md5"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
@@ -23,7 +22,6 @@ var credentialMacTimeLayouts = []string{
 	"2006-01-02T15:04:05.999999999-0700",
 	"2006-01-02T15:04:05-0700",
 	"2006-01-02T15:04:05Z",
-	"2006-01-02T15:04:05",
 }
 
 func parseCredentialMacTime(raw string) (time.Time, error) {
@@ -41,10 +39,12 @@ func parseCredentialMacTime(raw string) (time.Time, error) {
 
 func macAlgorithmSpec(algorithm string) (func() hash.Hash, int, error) {
 	switch strings.ToUpper(strings.TrimSpace(algorithm)) {
-	case "", "HMAC-SHA1-96":
+	case "":
+		return nil, 0, errors.New("CredentialMac algorithm is required")
+	case "HMAC-SHA1-96":
 		return sha1.New, 12, nil
 	case "HMAC-MD5-96":
-		return md5.New, 12, nil
+		return nil, 0, errors.New("HMAC-MD5-96 is disabled by default; use HMAC-SHA256-128 or HMAC-SHA256")
 	case "HMAC-SHA256-128":
 		return sha256.New, 16, nil
 	case "HMAC-SHA256":
@@ -64,11 +64,18 @@ func ComputeCredentialMac(algorithm, secret, fromDomain, fromIdentity, senderDom
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidCredentialMac, err)
 	}
+	fDom := strings.ToLower(strings.TrimSpace(fromDomain))
+	fID := strings.ToLower(strings.TrimSpace(fromIdentity))
+	sDom := strings.ToLower(strings.TrimSpace(senderDomain))
+	sID := strings.ToLower(strings.TrimSpace(senderIdentity))
+	if fDom == "" || fID == "" || sDom == "" || sID == "" {
+		return "", fmt.Errorf("%w: empty from/sender credential domain or identity", ErrInvalidCredentialMac)
+	}
 	fields := []string{
-		strings.ToLower(strings.TrimSpace(fromDomain)),
-		strings.ToLower(strings.TrimSpace(fromIdentity)),
-		strings.ToLower(strings.TrimSpace(senderDomain)),
-		strings.ToLower(strings.TrimSpace(senderIdentity)),
+		fDom,
+		fID,
+		sDom,
+		sID,
 		strings.TrimSpace(creationDate),
 		strings.TrimSpace(expirationDate),
 	}

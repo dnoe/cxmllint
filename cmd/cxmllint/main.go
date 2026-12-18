@@ -22,7 +22,7 @@ import (
 )
 
 var (
-	version = "0.1.9"
+	version = "0.1.10"
 	commit  = "dev"
 )
 
@@ -81,7 +81,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, `cxmllint — Zero-dependency cXML 1.2 & SAP OCI validator, procurement dictionary, secret redactor, virtual buyer & MCP server
 
 Usage:
-  cxmllint check [--json] [--rounding half_up|half_even] [--content-type CT] [file]
+  cxmllint check [--json] [--rounding half_up|half_even] [--content-type CT] [file...]
   cxmllint explain [--json] <query>
   cxmllint redact [--salt STR] [--content-type CT] [-o out] [file]
   cxmllint sim --url URL [--secret SECRET | --secret-file FILE] [--buyer ID] [--supplier ID] [--return-url URL] [--json]
@@ -97,30 +97,192 @@ Exit codes:
   3  API spend cap reached (429) or invalid/missing API key (401)`)
 }
 
-func readInput(args []string, stdin io.Reader) ([]byte, error) {
-	if len(args) == 0 || args[0] == "-" {
-		raw, err := io.ReadAll(io.LimitReader(stdin, cxml.MaxTotalEnvelopeMi+1))
-		if err != nil {
-			return nil, err
+type boolFlagger interface {
+	IsBoolFlag() bool
+}
+
+func permuteFlags(fs *flag.FlagSet, args []string) []string {
+	var flags []string
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i:]...)
+			break
 		}
-		if len(raw) > cxml.MaxTotalEnvelopeMi {
-			return nil, fmt.Errorf("%w: input exceeds %d bytes", cxml.ErrTooLarge, cxml.MaxTotalEnvelopeMi)
+		if len(a) > 1 && a[0] == '-' {
+			flags = append(flags, a)
+			if !strings.Contains(a, "=") {
+				name := strings.TrimLeft(a, "-")
+				if f := fs.Lookup(name); f != nil {
+					if bf, ok := f.Value.(boolFlagger); ok && bf.IsBoolFlag() {
+						continue
+					}
+					if i+1 < len(args) {
+						i++
+						flags = append(flags, args[i])
+					}
+				}
+			}
+			continue
 		}
-		return raw, nil
+		pos = append(pos, a)
 	}
-	f, err := os.Open(args[0])
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, cxml.MaxTotalEnvelopeMi+1))
+	return append(flags, pos...)
+}
+
+func readLimitedReader(r io.Reader, label string) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, cxml.MaxTotalEnvelopeMi+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(raw) > cxml.MaxTotalEnvelopeMi {
-		return nil, fmt.Errorf("%w: file %q exceeds %d bytes", cxml.ErrTooLarge, args[0], cxml.MaxTotalEnvelopeMi)
+		return nil, fmt.Errorf("%w: %s exceeds %d bytes", cxml.ErrTooLarge, label, cxml.MaxTotalEnvelopeMi)
 	}
 	return raw, nil
+}
+
+func readFileLimited(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readLimitedReader(f, fmt.Sprintf("file %q", path))
+}
+
+func readInput(args []string, stdin io.Reader) ([]byte, error) {
+	if len(args) > 1 {
+		return nil, fmt.Errorf("expected at most 1 input file, got %d (%s)", len(args), strings.Join(args, ", "))
+	}
+	if len(args) == 0 || args[0] == "-" {
+		return readLimitedReader(stdin, "input")
+	}
+	return readFileLimited(args[0])
+}
+
+func formatDiagnosticLine(d cxml.Diagnostic) string {
+	var loc []string
+	if d.Line > 0 {
+		loc = append(loc, fmt.Sprintf("item line %d", d.Line))
+	}
+	if f := strings.TrimSpace(d.Field); f != "" {
+		loc = append(loc, f)
+	}
+	suffix := ""
+	if len(loc) > 0 {
+		suffix = " (" + strings.Join(loc, ", ") + ")"
+	}
+	return fmt.Sprintf("  [%s] %s%s: %s", strings.ToUpper(d.Severity), d.Code, suffix, d.Message)
+}
+
+func isOCIInput(label string, raw []byte) bool {
+	if strings.HasSuffix(strings.ToLower(strings.TrimSpace(label)), ".oci") {
+		return true
+	}
+	s := strings.TrimSpace(string(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})))
+	if s == "" || strings.HasPrefix(s, "<") || strings.HasPrefix(s, "--") {
+		return false
+	}
+	return strings.Contains(s, "HOOK_URL=") || strings.Contains(s, "NEW_ITEM-")
+}
+
+func parseOCIKeyValues(raw []byte) url.Values {
+	vals := url.Values{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		t := strings.TrimSpace(line)
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if k, v, ok := strings.Cut(t, "="); ok {
+			vals.Add(strings.TrimSpace(k), strings.TrimSpace(v))
+		}
+	}
+	return vals
+}
+
+func hasOCIKey(vals url.Values, prefix string) bool {
+	upperPrefix := strings.ToUpper(prefix)
+	for k := range vals {
+		if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(k)), upperPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkSinglePayload(label string, raw []byte, opts cxml.ParseOptions, contentType string) (int, map[string]any, string, []cxml.Diagnostic, error) {
+	if contentType == "" && isOCIInput(label, raw) {
+		vals := parseOCIKeyValues(raw)
+		hasSetup := hasOCIKey(vals, "HOOK_URL")
+		hasCart := hasOCIKey(vals, "NEW_ITEM-")
+		var setup *oci.SetupRequest
+		var items []oci.CartItem
+		var err error
+		if hasSetup {
+			setup, err = oci.ParseSetupParams(vals)
+			if err != nil {
+				return 1, map[string]any{"valid": false, "kind": "oci", "error": err.Error()}, "", nil, err
+			}
+		}
+		if hasCart {
+			items, err = oci.ParseCartForm(vals)
+			if err != nil {
+				return 1, map[string]any{"valid": false, "kind": "oci", "error": err.Error()}, "", nil, err
+			}
+		}
+		if !hasSetup && !hasCart {
+			err = fmt.Errorf("no HOOK_URL or NEW_ITEM-*[n] SAP OCI fields found")
+			return 1, map[string]any{"valid": false, "kind": "oci", "error": err.Error()}, "", nil, err
+		}
+		ver := ""
+		if setup != nil {
+			ver = setup.OCIVersion
+		}
+		diags := oci.AuditCart(items, ver)
+		errCount := 0
+		for _, d := range diags {
+			if d.Severity == "error" {
+				errCount++
+			}
+		}
+		payload := map[string]any{
+			"valid":       errCount == 0,
+			"kind":        "oci",
+			"diagnostics": diags,
+		}
+		if setup != nil {
+			payload["oci_setup"] = setup
+		}
+		if len(items) > 0 {
+			payload["oci_items"] = items
+		}
+		summary := fmt.Sprintf("OCI items=%d valid=%v diagnostics=%d", len(items), errCount == 0, len(diags))
+		return errCount, payload, summary, diags, nil
+	}
+
+	var doc *cxml.Document
+	var err error
+	if contentType != "" {
+		doc, err = cxml.ParseEnvelope(contentType, raw, opts)
+	} else {
+		doc, err = cxml.Parse(raw, opts)
+	}
+	if err != nil {
+		return 1, map[string]any{"valid": false, "error": err.Error()}, "", nil, err
+	}
+	errCount := 0
+	for _, d := range doc.Diagnostics {
+		if d.Severity == "error" {
+			errCount++
+		}
+	}
+	payload := map[string]any{
+		"valid":    errCount == 0,
+		"document": doc,
+	}
+	summary := fmt.Sprintf("%s payloadID=%s valid=%v diagnostics=%d", doc.DocType, doc.PayloadID, errCount == 0, len(doc.Diagnostics))
+	return errCount, payload, summary, doc.Diagnostics, nil
 }
 
 func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -129,50 +291,93 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	jsonOut := fs.Bool("json", false, "emit JSON report")
 	rounding := fs.String("rounding", "half_up", "rounding mode (half_up|half_even)")
 	contentType := fs.String("content-type", "", "optional MIME Content-Type (e.g. multipart/related)")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	raw, err := readInput(fs.Args(), stdin)
-	if err != nil {
-		fmt.Fprintf(stderr, "cxmllint check: %v\n", err)
+	if err := fs.Parse(permuteFlags(fs, args)); err != nil {
 		return 2
 	}
 
 	opts := cxml.ParseOptions{Rounding: cxml.ParseRoundingMode(*rounding)}
-	var doc *cxml.Document
-	if *contentType != "" {
-		doc, err = cxml.ParseEnvelope(*contentType, raw, opts)
-	} else {
-		doc, err = cxml.Parse(raw, opts)
-	}
-	if err != nil {
-		if *jsonOut {
-			_ = json.NewEncoder(stdout).Encode(map[string]any{"valid": false, "error": err.Error()})
-		} else {
-			fmt.Fprintf(stderr, "ERROR: %v\n", err)
+	pos := fs.Args()
+	if len(pos) <= 1 {
+		label := "-"
+		if len(pos) == 1 {
+			label = pos[0]
 		}
-		return 1
+		raw, err := readInput(pos, stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "cxmllint check: %v\n", err)
+			return 2
+		}
+		errCount, payload, summary, diags, checkErr := checkSinglePayload(label, raw, opts, *contentType)
+		if checkErr != nil {
+			if *jsonOut {
+				_ = json.NewEncoder(stdout).Encode(payload)
+			} else {
+				fmt.Fprintf(stderr, "ERROR: %v\n", checkErr)
+			}
+			return 1
+		}
+		if *jsonOut {
+			_ = json.NewEncoder(stdout).Encode(payload)
+		} else {
+			fmt.Fprintln(stdout, summary)
+			for _, d := range diags {
+				fmt.Fprintln(stdout, formatDiagnosticLine(d))
+			}
+		}
+		if errCount > 0 {
+			return 1
+		}
+		return 0
 	}
 
-	errCount := 0
-	for _, d := range doc.Diagnostics {
-		if d.Severity == "error" {
-			errCount++
+	var results []map[string]any
+	hadValidationErr := false
+	hadIOErr := false
+	for _, path := range pos {
+		raw, err := readFileLimited(path)
+		if err != nil {
+			hadIOErr = true
+			if *jsonOut {
+				results = append(results, map[string]any{"file": path, "valid": false, "error": err.Error()})
+			} else {
+				fmt.Fprintf(stderr, "cxmllint check %s: %v\n", path, err)
+			}
+			continue
+		}
+		errCount, payload, summary, diags, checkErr := checkSinglePayload(path, raw, opts, *contentType)
+		payload["file"] = path
+		if checkErr != nil {
+			hadValidationErr = true
+			if *jsonOut {
+				results = append(results, payload)
+			} else {
+				fmt.Fprintf(stderr, "%s: ERROR: %v\n", path, checkErr)
+			}
+			continue
+		}
+		if errCount > 0 {
+			hadValidationErr = true
+		}
+		if *jsonOut {
+			results = append(results, payload)
+		} else {
+			fmt.Fprintf(stdout, "%s: %s\n", path, summary)
+			for _, d := range diags {
+				fmt.Fprintln(stdout, formatDiagnosticLine(d))
+			}
 		}
 	}
 	if *jsonOut {
 		_ = json.NewEncoder(stdout).Encode(map[string]any{
-			"valid":    errCount == 0,
-			"document": doc,
+			"valid":   !hadValidationErr && !hadIOErr,
+			"results": results,
 		})
-	} else {
-		fmt.Fprintf(stdout, "%s payloadID=%s valid=%v diagnostics=%d\n", doc.DocType, doc.PayloadID, errCount == 0, len(doc.Diagnostics))
-		for _, d := range doc.Diagnostics {
-			fmt.Fprintf(stdout, "  [%s] %s (line %d): %s\n", strings.ToUpper(d.Severity), d.Code, d.Line, d.Message)
-		}
 	}
-	if errCount > 0 {
+	if hadValidationErr {
 		return 1
+	}
+	if hadIOErr {
+		return 2
 	}
 	return 0
 }
@@ -181,7 +386,7 @@ func cmdExplain(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "emit JSON output")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(permuteFlags(fs, args)); err != nil {
 		return 2
 	}
 	if fs.NArg() == 0 {
@@ -213,7 +418,7 @@ func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	salt := fs.String("salt", "cxmllint", "deterministic pseudonymization salt")
 	contentType := fs.String("content-type", "", "optional MIME Content-Type (e.g. multipart/related)")
 	outPath := fs.String("o", "", "output file path")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(permuteFlags(fs, args)); err != nil {
 		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
@@ -255,7 +460,7 @@ func cmdSim(args []string, stdout, stderr io.Writer, httpClient *http.Client) in
 	supplierID := fs.String("supplier", "AN01000009999", "supplier NetworkId/DUNS")
 	returnURL := fs.String("return-url", "https://buyer.example.com/punchout/return", "BrowserFormPost URL")
 	jsonOut := fs.Bool("json", false, "emit JSON result")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(permuteFlags(fs, args)); err != nil {
 		return 2
 	}
 	if strings.TrimSpace(*targetURL) == "" {
@@ -311,7 +516,7 @@ func callRemoteAPI(path string, args []string, stdin io.Reader, stdout, stderr i
 	contentType := fs.String("content-type", "", "optional Content-Type header (e.g. multipart/related; boundary=...)")
 	endpoint := fs.String("endpoint", envOrDefault("CXMLHOOK_API_URL", defaultAPIEndpoint), "API base URL")
 	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header")
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(permuteFlags(fs, args)); err != nil {
 		return 2
 	}
 	if !*useAPI {
@@ -585,7 +790,7 @@ func handleMCPToolCall(params json.RawMessage) map[string]any {
 			payload = map[string]any{"valid": false, "error": err.Error()}
 			isError = true
 		} else {
-			payload = map[string]any{"valid": true, "items": items}
+			payload = map[string]any{"valid": true, "items": items, "diagnostics": oci.AuditCart(items, "")}
 		}
 	default:
 		payload = map[string]any{"error": "unknown tool " + call.Name}

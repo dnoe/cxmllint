@@ -279,20 +279,37 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		operation = "new"
 	}
 
+	var invalidLineIndAttrs []string
+	for _, attr := range []struct {
+		name string
+		raw  string
+	}{
+		{"isTaxInLine", hdr.LineIndicator.IsTaxInLine},
+		{"isShippingInLine", hdr.LineIndicator.IsShippingInLine},
+		{"isSpecialHandlingInLine", hdr.LineIndicator.IsSpecialHandlingInLine},
+		{"isDiscountInLine", hdr.LineIndicator.IsDiscountInLine},
+	} {
+		v := strings.TrimSpace(attr.raw)
+		if v != "" && v != "yes" {
+			invalidLineIndAttrs = append(invalidLineIndAttrs, fmt.Sprintf("%s=%q", attr.name, v))
+		}
+	}
+
 	out := &Invoice{
-		InvoiceID:               strings.TrimSpace(hdr.InvoiceID),
-		InvoiceDate:             strings.TrimSpace(hdr.InvoiceDate),
-		Purpose:                 purpose,
-		Operation:               operation,
-		IsInformationOnly:       strings.EqualFold(strings.TrimSpace(hdr.IsInformationOnly), "yes"),
-		Currency:                currency,
-		PaymentTermDays:         payDays,
-		IsTaxInLine:             strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsTaxInLine), "yes"),
-		IsShippingInLine:        strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsShippingInLine), "yes"),
-		IsSpecialHandlingInLine: strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsSpecialHandlingInLine), "yes"),
-		IsDiscountInLine:        strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsDiscountInLine), "yes"),
-		Comments:                strings.TrimSpace(hdr.Comments.Text),
-		Extrinsics:              mapExtrinsics(hdr.Extrinsics),
+		InvoiceID:                 strings.TrimSpace(hdr.InvoiceID),
+		InvoiceDate:               strings.TrimSpace(hdr.InvoiceDate),
+		Purpose:                   purpose,
+		Operation:                 operation,
+		IsInformationOnly:         strings.EqualFold(strings.TrimSpace(hdr.IsInformationOnly), "yes"),
+		Currency:                  currency,
+		PaymentTermDays:           payDays,
+		IsTaxInLine:               strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsTaxInLine), "yes"),
+		IsShippingInLine:          strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsShippingInLine), "yes"),
+		IsSpecialHandlingInLine:   strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsSpecialHandlingInLine), "yes"),
+		IsDiscountInLine:          strings.EqualFold(strings.TrimSpace(hdr.LineIndicator.IsDiscountInLine), "yes"),
+		InvalidLineIndicatorAttrs: invalidLineIndAttrs,
+		Comments:                  strings.TrimSpace(hdr.Comments.Text),
+		Extrinsics:                mapExtrinsics(hdr.Extrinsics),
 	}
 	for _, p := range hdr.Partners {
 		c := mapContact(p.Contact)

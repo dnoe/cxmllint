@@ -4,16 +4,16 @@
   <Header>
     <From><Credential domain="DUNS"><Identity>555000111</Identity></Credential></From>
     <To><Credential domain="DUNS"><Identity>999000222</Identity></Credential></To>
-    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>sec</SharedSecret></Credential></Sender>
+    <Sender><Credential domain="DUNS"><Identity>555000111</Identity><SharedSecret>sec</SharedSecret></Credential><UserAgent>Coupa Supplier Portal</UserAgent></Sender>
   </Header>
   <Request deploymentMode="production">
     <InvoiceDetailRequest>
       <InvoiceDetailRequestHeader invoiceID="INV-DRIFT-03" purpose="standard" operation="new" invoiceDate="2026-12-10">
         <InvoiceDetailHeaderIndicator/>
-        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+        <InvoiceDetailLineIndicator/>
       </InvoiceDetailRequestHeader>
       <InvoiceDetailOrder>
-        <InvoiceDetailOrderInfo><OrderReference orderID="PO-DRIFT"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-DRIFT"><DocumentReference payloadID="po-drift-03"/></OrderReference></InvoiceDetailOrderInfo>
         <InvoiceDetailItem invoiceLineNumber="1" quantity="3">
           <UnitOfMeasure>EA</UnitOfMeasure>
           <UnitPrice><Money currency="USD">10.005</Money></UnitPrice>
@@ -23,7 +23,7 @@
       </InvoiceDetailOrder>
       <InvoiceDetailSummary>
         <SubtotalAmount><Money currency="USD">30.01</Money></SubtotalAmount>
-        <Tax><Money currency="USD">0.00</Money></Tax>
+        <Tax><Money currency="USD">0.00</Money><Description xml:lang="en-US">Tax</Description></Tax>
         <NetAmount><Money currency="USD">30.01</Money></NetAmount>
       </InvoiceDetailSummary>
     </InvoiceDetailRequest>

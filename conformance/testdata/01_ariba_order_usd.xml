@@ -38,8 +38,8 @@
             </PostalAddress>
           </Address>
         </BillTo>
-        <Shipping><Money currency="USD">12.50</Money></Shipping>
-        <Tax><Money currency="USD">8.25</Money></Tax>
+        <Shipping><Money currency="USD">12.50</Money><Description xml:lang="en-US">Shipping</Description></Shipping>
+        <Tax><Money currency="USD">8.25</Money><Description xml:lang="en-US">Tax</Description></Tax>
         <PaymentTerm payInNumberOfDays="30"/>
         <Extrinsic name="CostCenter">CC-4410</Extrinsic>
       </OrderRequestHeader>

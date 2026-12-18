@@ -256,32 +256,31 @@ runs:
                     field = str(diag.get("field", "")).strip()
                     msg = str(diag.get("message", "")).strip()
                     line = diag.get("line")
-                    line_num = int(line) if isinstance(line, int) and line > 0 else None
-                    prefix = f"{code} ({field})" if code and field else (code or field)
+                    item_loc = f"item line {line}" if isinstance(line, int) and line > 0 else ""
+                    ctx_parts = [p for p in (field, item_loc) if p]
+                    ctx = ", ".join(ctx_parts)
+                    prefix = f"{code} ({ctx})" if code and ctx else (code or ctx)
                     text = f"{prefix}: {msg}" if prefix else msg
                     if sev == "warning":
-                        warnings.append((line_num, text))
+                        warnings.append(text)
                     else:
-                        errors.append((line_num, text))
+                        errors.append(text)
 
             if proc.returncode != 0 and not errors:
                 fallback = stderr_str or stdout_str or f"cxmllint exited with status {proc.returncode}"
-                errors.append((None, fallback))
+                errors.append(fallback)
 
-            for line_num, w in warnings:
-                loc = f"file={esc_prop(path)},line={line_num}" if line_num else f"file={esc_prop(path)}"
-                print(f"::warning {loc}::{esc_data(w)}")
-            for line_num, e in errors:
-                loc = f"file={esc_prop(path)},line={line_num}" if line_num else f"file={esc_prop(path)}"
-                print(f"::error {loc}::{esc_data(e)}")
+            for w in warnings:
+                print(f"::warning file={esc_prop(path)}::{esc_data(w)}")
+            for e in errors:
+                print(f"::error file={esc_prop(path)}::{esc_data(e)}")
 
             if proc.returncode != 0 or errors:
                 failed += 1
                 status = "FAIL"
-                err_texts = [e for _, e in errors]
-                detail = "; ".join(err_texts[:3])
-                if len(err_texts) > 3:
-                    detail += f" (+{len(err_texts) - 3} more)"
+                detail = "; ".join(errors[:3])
+                if len(errors) > 3:
+                    detail += f" (+{len(errors) - 3} more)"
             else:
                 status = "PASS"
                 if warnings:

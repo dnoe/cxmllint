@@ -26,15 +26,8 @@ func Marshal(doc *Document) ([]byte, error) {
 		dtdVer = "1.2.061"
 	}
 	dtdFile := strings.TrimSpace(doc.DTDFile)
-	if dtdFile == "" {
-		switch doc.DocType {
-		case DocInvoiceDetailRequest:
-			dtdFile = "InvoiceDetail.dtd"
-		case DocConfirmationRequest, DocShipNoticeRequest:
-			dtdFile = "Fulfill.dtd"
-		default:
-			dtdFile = "cXML.dtd"
-		}
+	if dtdFile == "" || (doc.DocType != "" && doc.DocType != DocUnsupported && !DTDSupportsDocType(dtdFile, doc.DocType)) {
+		dtdFile = ExpectedDTDFile(doc.DocType)
 	}
 	buf.WriteString(fmt.Sprintf(`<!DOCTYPE cXML SYSTEM "http://xml.cxml.org/schemas/cXML/%s/%s">`+"\n", xmlEscapeAttr(dtdVer), xmlEscapeAttr(dtdFile)))
 
@@ -305,9 +298,11 @@ func writeHeader(buf *bytes.Buffer, h Header) {
 		}
 		buf.WriteString("      </Credential>\n")
 	}
-	if h.UserAgent != "" {
-		buf.WriteString(fmt.Sprintf("      <UserAgent>%s</UserAgent>\n", xmlEscapeText(h.UserAgent)))
+	ua := strings.TrimSpace(h.UserAgent)
+	if ua == "" {
+		ua = "cxmllint/0.1"
 	}
+	buf.WriteString(fmt.Sprintf("      <UserAgent>%s</UserAgent>\n", xmlEscapeText(ua)))
 	buf.WriteString("    </Sender>\n")
 	buf.WriteString("  </Header>\n")
 }
@@ -438,11 +433,17 @@ func writeOrderRequest(buf *bytes.Buffer, o *Order, lang string) {
 		writeAddress(buf, "          ", o.ShipTo, lang)
 		buf.WriteString("        </ShipTo>\n")
 	}
-	if o.BillTo != nil {
-		buf.WriteString("        <BillTo>\n")
-		writeAddress(buf, "          ", o.BillTo, lang)
-		buf.WriteString("        </BillTo>\n")
+	billTo := o.BillTo
+	if billTo == nil {
+		if o.ShipTo != nil {
+			billTo = o.ShipTo
+		} else {
+			billTo = &Address{Name: "Accounts Payable"}
+		}
 	}
+	buf.WriteString("        <BillTo>\n")
+	writeAddress(buf, "          ", billTo, lang)
+	buf.WriteString("        </BillTo>\n")
 	if o.ShippingMinor != 0 {
 		buf.WriteString(fmt.Sprintf(`        <Shipping><Money currency="%s">%s</Money><Description xml:lang="%s">Shipping</Description></Shipping>`+"\n",
 			xmlEscapeAttr(o.Currency), xmlEscapeText(FormatMinor(o.ShippingMinor, o.Currency)), xmlEscapeAttr(lang)))
@@ -1095,6 +1096,9 @@ func writePhone(buf *bytes.Buffer, indent, phone string) {
 }
 
 func writePostalAddress(buf *bytes.Buffer, indent string, a *Address, lang string) {
+	if len(a.DeliverTo) == 0 && len(a.Street) == 0 && a.City == "" && a.State == "" && a.Postal == "" && a.Country == "" {
+		return
+	}
 	buf.WriteString(indent + "<PostalAddress>\n")
 	for _, d := range a.DeliverTo {
 		buf.WriteString(fmt.Sprintf("%s  <DeliverTo>%s</DeliverTo>\n", indent, xmlEscapeText(d)))

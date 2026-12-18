@@ -4,7 +4,7 @@
   <Header>
     <From><Credential domain="NetworkId"><Identity>AN01000001234</Identity></Credential></From>
     <To><Credential domain="NetworkId"><Identity>AN01000009999</Identity></Credential></To>
-    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>sec</SharedSecret></Credential></Sender>
+    <Sender><Credential domain="NetworkId"><Identity>AN01000001234</Identity><SharedSecret>sec</SharedSecret></Credential><UserAgent>Ariba Network</UserAgent></Sender>
   </Header>
   <Request deploymentMode="production">
     <StatusUpdateRequest>

@@ -10,12 +10,12 @@
     <InvoiceDetailRequest>
       <InvoiceDetailRequestHeader invoiceID="INV-2026-9002" purpose="standard" operation="new" invoiceDate="2026-12-10T01:10:00Z">
         <InvoiceDetailHeaderIndicator/>
-        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+        <InvoiceDetailLineIndicator/>
         <PaymentTerm payInNumberOfDays="30"/>
         <Extrinsic name="PaymentTermsCode">NET30</Extrinsic>
       </InvoiceDetailRequestHeader>
       <InvoiceDetailOrder>
-        <InvoiceDetailOrderInfo><OrderReference orderID="PO-2026-8801" orderDate="2026-12-10"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-2026-8801" orderDate="2026-12-10"><DocumentReference payloadID="ord-ariba-01@buyer.example.com"/></OrderReference></InvoiceDetailOrderInfo>
         <InvoiceDetailItem invoiceLineNumber="1" quantity="4">
           <UnitOfMeasure>EA</UnitOfMeasure>
           <UnitPrice><Money currency="USD">25.00</Money></UnitPrice>
@@ -34,8 +34,8 @@
           </TaxDetail>
         </Tax>
         <ShippingAmount><Money currency="USD">15.00</Money></ShippingAmount>
-        <InvoiceDetailDiscount><Money currency="USD">5.00</Money></InvoiceDetailDiscount>
         <GrossAmount><Money currency="USD">123.25</Money></GrossAmount>
+        <InvoiceDetailDiscount><Money currency="USD">5.00</Money></InvoiceDetailDiscount>
         <NetAmount><Money currency="USD">118.25</Money></NetAmount>
         <DueAmount><Money currency="USD">118.25</Money></DueAmount>
       </InvoiceDetailSummary>

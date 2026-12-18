@@ -4,16 +4,16 @@
   <Header>
     <From><Credential domain="DUNS"><Identity>111</Identity></Credential></From>
     <To><Credential domain="DUNS"><Identity>222</Identity></Credential></To>
-    <Sender><Credential domain="DUNS"><Identity>111</Identity><SharedSecret>sec</SharedSecret></Credential></Sender>
+    <Sender><Credential domain="DUNS"><Identity>111</Identity><SharedSecret>sec</SharedSecret></Credential><UserAgent>Supplier ERP</UserAgent></Sender>
   </Header>
   <Request deploymentMode="production">
     <InvoiceDetailRequest>
       <InvoiceDetailRequestHeader invoiceID="INV-NEG-07" purpose="standard" operation="new" invoiceDate="2026-12-10">
         <InvoiceDetailHeaderIndicator/>
-        <InvoiceDetailLineIndicator isTaxInLine="no" isShippingInLine="no"/>
+        <InvoiceDetailLineIndicator/>
       </InvoiceDetailRequestHeader>
       <InvoiceDetailOrder>
-        <InvoiceDetailOrderInfo><OrderReference orderID="PO-7"/></InvoiceDetailOrderInfo>
+        <InvoiceDetailOrderInfo><OrderReference orderID="PO-7"><DocumentReference payloadID="po-7"/></OrderReference></InvoiceDetailOrderInfo>
         <InvoiceDetailItem invoiceLineNumber="1" quantity="-1">
           <UnitOfMeasure>EA</UnitOfMeasure>
           <UnitPrice><Money currency="USD">10.00</Money></UnitPrice>
@@ -23,7 +23,7 @@
       </InvoiceDetailOrder>
       <InvoiceDetailSummary>
         <SubtotalAmount><Money currency="USD">-10.00</Money></SubtotalAmount>
-        <Tax><Money currency="USD">0.00</Money></Tax>
+        <Tax><Money currency="USD">0.00</Money><Description xml:lang="en-US">Tax</Description></Tax>
         <NetAmount><Money currency="USD">-10.00</Money></NetAmount>
       </InvoiceDetailSummary>
     </InvoiceDetailRequest>
