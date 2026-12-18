@@ -17,7 +17,13 @@ var (
 func main() {
 	filter := flag.String("filter", "", "substring filter on fixture names")
 	jsonOut := flag.Bool("json", false, "emit JSON conformance report")
+	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
+
+	if *showVersion {
+		fmt.Fprintf(os.Stdout, "cxmlconform %s (%s)\n", version, commit)
+		return
+	}
 
 	rep, err := conformance.RunOffline(conformance.Config{Filter: *filter})
 	if err != nil {
