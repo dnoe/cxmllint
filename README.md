@@ -98,7 +98,7 @@ jobs:
 | --- | --- | --- |
 | Best for | Offline CI/CD linting (`dnoe/cxmllint@v0`), dictionary lookup, secret redaction, `cxmllint sim` buyer tests & `cxmllint mcp` | Production Ariba/Coupa/Jaggaer/Oracle/SAP OCI webhooks, Stripe PO-Flips & SMTP intake |
 | Stateful Flows & Bridges | Local simulation & syntax checks only | Sealed AES-256-GCM PunchOut return tokens, Stripe `invoice.finalized` 3-way PO-Flip bridge, zero-disk `@in.cxmlhook.dev` SMTP webhooks |
-| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (50 units/mo, 1 partner, 1 SMTP route); `$49/mo` (`$490/yr`) Metered Pro (1,000 incl); `$199/mo` (`$1,990/yr`) Platform/OEM (15,000 incl); `$0/yr` SaaS/OEM embedding |
+| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (50 units/mo, 1 partner, 1 SMTP route); `$79/mo` (`$790/yr`) Metered Pro (1,000 incl); `$299/mo` (`$2,990/yr`) Platform/OEM (15,000 incl); `$0/yr` SaaS/OEM embedding |
 
 ## Verification
 

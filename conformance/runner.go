@@ -480,7 +480,7 @@ func RunBuyerSimulation(cfg SimConfig) (*SimResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("ProfileRequest: %w", err)
 	}
-	if profResp.Response == nil || profResp.Response.StatusCode != 200 {
+	if profResp.Response == nil || (profResp.Response.StatusCode != 200 && profResp.Response.StatusCode != 201) {
 		return nil, fmt.Errorf("ProfileRequest unexpected response: %+v", profResp.Response)
 	}
 
@@ -546,7 +546,7 @@ func RunBuyerSimulation(cfg SimConfig) (*SimResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("OrderRequest: %w", err)
 	}
-	if ordResp.Response == nil || ordResp.Response.StatusCode != 200 {
+	if ordResp.Response == nil || (ordResp.Response.StatusCode != 200 && ordResp.Response.StatusCode != 201) {
 		return nil, fmt.Errorf("OrderRequest failed: %+v", ordResp.Response)
 	}
 

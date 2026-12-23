@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	version = "0.1.12"
+	version = "0.1.13"
 	commit  = "dev"
 )
 
@@ -122,8 +122,17 @@ func permuteFlags(fs *flag.FlagSet, args []string) []string {
 						continue
 					}
 					if i+1 < len(args) {
+						next := args[i+1]
+						if next == "--" {
+							// Keep the flag with no argument so fs.Parse reports missing arg instead of consuming "--".
+							continue
+						}
 						i++
-						flags = append(flags, args[i])
+						flags = append(flags, next)
+					} else {
+						// Trailing value-taking flag with no value: let fs.Parse fail with exit 2 instead of reading stdin.
+						pos = nil
+						return flags
 					}
 				}
 			}
@@ -745,9 +754,15 @@ func cmdMCP(stdin io.Reader, stdout, stderr io.Writer) int {
 		if len(rawLine) > 0 {
 			line := bytes.TrimSpace(rawLine)
 			if len(line) > 0 {
+				if line[0] == '[' {
+					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32600, "message": "JSON-RPC batch requests are not supported"}})
+					continue
+				}
 				var req mcpReq
 				if uErr := json.Unmarshal(line, &req); uErr != nil {
 					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}})
+				} else if req.JSONRPC != "2.0" {
+					_ = enc.Encode(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32600, "message": "jsonrpc must be \"2.0\""}})
 				} else if len(req.ID) > 0 && string(req.ID) != "null" {
 					switch req.Method {
 					case "initialize":
