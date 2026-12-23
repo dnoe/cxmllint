@@ -91,7 +91,7 @@ func TestNIT818_CurrenciesCompositeLineTaxAuditsAndRoundTrips(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !dComp.Order.Reconciled || dComp.Order.ComputedSubMin != 10000 || dComp.Order.ComputedTotalMin != 11500 {
+	if !dComp.Order.Reconciled || dComp.Order.ComputedSubMin != 10000 || dComp.Order.ComputedTotalMin != 10000 {
 		t.Fatalf("composite OrderRequest failed: %+v diags=%+v", dComp.Order, dComp.Diagnostics)
 	}
 	zeroQtyOrd := strings.Replace(compOrd, `quantity="1" lineNumber="2"`, `quantity="0" lineNumber="2"`, 1)
@@ -104,12 +104,12 @@ func TestNIT818_CurrenciesCompositeLineTaxAuditsAndRoundTrips(t *testing.T) {
 	}
 
 	// 3. ConfirmationRequest & ShipNoticeRequest audits
-	badConf := `<cXML payloadID="c1" timestamp="2026-12-10T01:00:00Z"><Request><ConfirmationRequest><ConfirmationHeader confirmID="" noticeDate="2026-12-10" type="detail"/><OrderReference orderID="PO1"/><ConfirmationItem quantity="5" lineNumber="1"><UnitOfMeasure>EA</UnitOfMeasure></ConfirmationItem><ConfirmationItem quantity="5" lineNumber="2"><UnitOfMeasure>EA</UnitOfMeasure><ConfirmationStatus type="accept" quantity="3"><UnitOfMeasure>EA</UnitOfMeasure></ConfirmationStatus></ConfirmationItem></ConfirmationRequest></Request></cXML>`
+	badConf := `<cXML payloadID="c1" timestamp="2026-12-10T01:00:00Z"><Request><ConfirmationRequest><ConfirmationHeader confirmID="" noticeDate="" type=""/><OrderReference orderID="PO1"/><ConfirmationItem quantity="5" lineNumber="1"><UnitOfMeasure>EA</UnitOfMeasure></ConfirmationItem><ConfirmationItem quantity="5" lineNumber="2"><UnitOfMeasure>EA</UnitOfMeasure><ConfirmationStatus type="accept" quantity="3"><UnitOfMeasure>EA</UnitOfMeasure></ConfirmationStatus></ConfirmationItem></ConfirmationRequest></Request></cXML>`
 	dConf, err := cxml.Parse([]byte(badConf), cxml.ParseOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"ERR_MISSING_CONFIRM_ID", "ERR_MISSING_CONFIRMATION_STATUS", "ERR_CONFIRMATION_QTY_MISMATCH"} {
+	for _, want := range []string{"ERR_MISSING_CONFIRMATION_TYPE", "ERR_MISSING_NOTICE_DATE", "ERR_MISSING_CONFIRMATION_STATUS", "ERR_CONFIRMATION_QTY_MISMATCH"} {
 		if !hasDiagCode(dConf.Diagnostics, want) {
 			t.Fatalf("expected %s on invalid ConfirmationRequest, got %+v", want, dConf.Diagnostics)
 		}

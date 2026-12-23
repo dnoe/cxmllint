@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ParseOptions configures cXML parsing and mathematical verification.
@@ -17,6 +18,8 @@ type ParseOptions struct {
 	AllowPositiveCreditMemo bool
 	TrustedCerts            []*x509.Certificate
 	TrustedKeys             []crypto.PublicKey
+	RequireSignature        bool
+	Now                     time.Time
 }
 
 // ParseEnvelope unpacks direct XML or RFC 2387 multipart/related, enforces the DTD firewall,
@@ -88,7 +91,7 @@ func Parse(raw []byte, opts ParseOptions) (*Document, error) {
 		return nil, fmt.Errorf("%w: <cXML> must contain <Request>, <Message>, or <Response>", ErrMalformedXML)
 	}
 
-	if sigDiags := verifyXMLDSig(prolog.Cleaned, doc, opts.TrustedCerts, opts.TrustedKeys); len(sigDiags) > 0 {
+	if sigDiags := verifyXMLDSigWithOpts(prolog.Cleaned, doc, opts); len(sigDiags) > 0 {
 		doc.Diagnostics = append(doc.Diagnostics, sigDiags...)
 	}
 
@@ -667,19 +670,43 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 				Message:  fmt.Sprintf("Invalid ItemOut quantity %q: %v", it.Quantity, err),
 			})
 		}
-		priceE4, priceE8, priceDisp, priceScale, err := ParseUnitPriceFlexible(it.ItemDetail.UnitPrice.Money.Amount)
-		if err != nil {
-			diags = append(diags, Diagnostic{
-				Severity: "error",
-				Code:     "ERR_INVALID_DECIMAL",
-				Line:     lineNo,
-				Field:    "ItemOut.ItemDetail.UnitPrice.Money",
-				Message:  fmt.Sprintf("Invalid UnitPrice %q: %v", it.ItemDetail.UnitPrice.Money.Amount, err),
-			})
-		}
-		itemCur := strings.ToUpper(strings.TrimSpace(it.ItemDetail.UnitPrice.Money.Currency))
-		if itemCur == "" {
-			itemCur = currency
+		isBlanketItem := it.BlanketItemDetail != nil && strings.TrimSpace(it.ItemDetail.UnitPrice.Money.Amount) == "" && strings.TrimSpace(it.ItemDetail.Description.Text) == ""
+		var priceE4, priceE8 int64
+		var priceDisp string
+		priceScale := 4
+		itemCur := currency
+		if isBlanketItem {
+			if it.BlanketItemDetail.UnitPrice != nil && strings.TrimSpace(it.BlanketItemDetail.UnitPrice.Money.Amount) != "" {
+				priceE4, priceE8, priceDisp, priceScale, err = ParseUnitPriceFlexible(it.BlanketItemDetail.UnitPrice.Money.Amount)
+				if err != nil {
+					diags = append(diags, Diagnostic{
+						Severity: "error",
+						Code:     "ERR_INVALID_DECIMAL",
+						Line:     lineNo,
+						Field:    "ItemOut.BlanketItemDetail.UnitPrice.Money",
+						Message:  fmt.Sprintf("Invalid UnitPrice %q: %v", it.BlanketItemDetail.UnitPrice.Money.Amount, err),
+					})
+				}
+				if c := strings.ToUpper(strings.TrimSpace(it.BlanketItemDetail.UnitPrice.Money.Currency)); c != "" {
+					itemCur = c
+				}
+			} else {
+				priceDisp = "0.00"
+			}
+		} else {
+			priceE4, priceE8, priceDisp, priceScale, err = ParseUnitPriceFlexible(it.ItemDetail.UnitPrice.Money.Amount)
+			if err != nil {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_INVALID_DECIMAL",
+					Line:     lineNo,
+					Field:    "ItemOut.ItemDetail.UnitPrice.Money",
+					Message:  fmt.Sprintf("Invalid UnitPrice %q: %v", it.ItemDetail.UnitPrice.Money.Amount, err),
+				})
+			}
+			if c := strings.ToUpper(strings.TrimSpace(it.ItemDetail.UnitPrice.Money.Currency)); c != "" {
+				itemCur = c
+			}
 		}
 		itemScale := CurrencyScale(itemCur)
 		basisQtyE4, convFactorE4, basisQtyStr, basisUOM := parsePriceBasisQuantity(it.ItemDetail.PriceBasisQty, &diags, lineNo, "ItemOut")
@@ -714,8 +741,22 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 			lineTaxDetails = mapTaxDetails(it.Tax.TaxDetails, itemCur, &diags, lineNo)
 		}
 
+		desc := strings.TrimSpace(it.ItemDetail.Description.Text)
+		uom := strings.TrimSpace(it.ItemDetail.UnitOfMeasure)
 		unspsc, classDom := firstClassification(it.ItemDetail.Classifications)
 		extrinsics := mergeExtrinsics(mapExtrinsics(it.Extrinsics), mapExtrinsics(it.ItemDetail.Extrinsics))
+		if isBlanketItem {
+			if desc == "" {
+				desc = strings.TrimSpace(it.BlanketItemDetail.Description.Text)
+			}
+			if uom == "" {
+				uom = strings.TrimSpace(it.BlanketItemDetail.UnitOfMeasure)
+			}
+			if unspsc == "" {
+				unspsc, classDom = firstClassification(it.BlanketItemDetail.Classifications)
+			}
+			extrinsics = mergeExtrinsics(extrinsics, mapExtrinsics(it.BlanketItemDetail.Extrinsics))
+		}
 
 		out.Items = append(out.Items, OrderItem{
 			LineNumber:              lineNo,
@@ -744,8 +785,8 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 			RequestedDeliveryDate:   strings.TrimSpace(it.RequestedDeliveryDate),
 			SupplierPartID:          strings.TrimSpace(it.ItemID.SupplierPartID),
 			SupplierPartAuxID:       strings.TrimSpace(it.ItemID.SupplierPartAuxID),
-			Description:             strings.TrimSpace(it.ItemDetail.Description.Text),
-			UnitOfMeasure:           strings.TrimSpace(it.ItemDetail.UnitOfMeasure),
+			Description:             desc,
+			UnitOfMeasure:           uom,
 			UNSPSC:                  unspsc,
 			ClassificationDom:       classDom,
 			ManufacturerPartID:      strings.TrimSpace(it.ItemDetail.ManufacturerPartID),
@@ -795,23 +836,33 @@ func mapOrderRequest(o *xmlOrderRequest, opts ParseOptions) (*Order, []Diagnosti
 	if !out.HasTax && lineTaxSum != 0 {
 		effectiveTaxMin = lineTaxSum
 	}
-	totalMin, addErr := AddInt64Checked(subMin, effectiveShipMin)
-	if addErr == nil {
-		totalMin, addErr = AddInt64Checked(totalMin, effectiveTaxMin)
+	// Per cXML 1.2 User's Guide and SAP Ariba / Coupa PO semantics, OrderRequestHeader/Total
+	// is the sum of extended <ItemOut> merchandise subtotals only (excluding header Shipping/Tax).
+	// Tolerate non-conforming senders that include Shipping+Tax in Total with a warning.
+	grossMin, grossErr := AddInt64Checked(subMin, effectiveShipMin)
+	if grossErr == nil {
+		grossMin, grossErr = AddInt64Checked(grossMin, effectiveTaxMin)
 	}
-	if addErr != nil {
+	if grossErr != nil {
 		hasOverflow = true
 		diags = append(diags, Diagnostic{
 			Severity: "error",
 			Code:     "ERR_AMOUNT_OVERFLOW",
 			Field:    "OrderRequestHeader.Total",
-			Message:  fmt.Sprintf("Order computed total overflows int64: %v", addErr),
+			Message:  fmt.Sprintf("Order computed total overflows int64: %v", grossErr),
 		})
 	}
-	out.ComputedTotalMin = totalMin
+	out.ComputedTotalMin = subMin
 	out.ComputedTotal = FormatMinor(out.ComputedTotalMin, currency)
 	isDelete := strings.EqualFold(out.Type, "delete")
-	out.Reconciled = !hasOverflow && (out.ReportedTotalMin == out.ComputedTotalMin || (isDelete && (len(out.Items) == 0 || out.ReportedTotalMin == 0)))
+	isBlanket := strings.EqualFold(out.OrderType, "blanket")
+	if !hasOverflow && !isBlanket && !isDelete && (effectiveShipMin != 0 || effectiveTaxMin != 0) && out.ReportedTotalMin == grossMin && grossMin != subMin {
+		out.TotalIncludesCharges = true
+	}
+	out.Reconciled = !hasOverflow && (isBlanket ||
+		out.ReportedTotalMin == subMin ||
+		out.TotalIncludesCharges ||
+		(isDelete && (len(out.Items) == 0 || out.ReportedTotalMin == 0)))
 	return out, diags, nil
 }
 
@@ -907,7 +958,7 @@ func mapConfirmationRequest(c *xmlConfirmationRequest) (*Confirmation, []Diagnos
 			EstimatedDeliveryDate: estDelivery,
 			Comments:              comments,
 		}
-		if len(mappedStatuses) > 1 {
+		if len(mappedStatuses) > 1 || (len(mappedStatuses) == 1 && mappedStatuses[0].UnitOfMeasure != "" && uom != "" && !strings.EqualFold(mappedStatuses[0].UnitOfMeasure, uom)) {
 			ci.Statuses = mappedStatuses
 		}
 		out.Items = append(out.Items, ci)
@@ -918,15 +969,26 @@ func mapConfirmationRequest(c *xmlConfirmationRequest) (*Confirmation, []Diagnos
 func mapShipNoticeRequest(s *xmlShipNoticeRequest) (*ShipNotice, []Diagnostic, error) {
 	var diags []Diagnostic
 	out := &ShipNotice{
-		ShipmentID:        strings.TrimSpace(s.Header.ShipmentID),
-		NoticeDate:        strings.TrimSpace(s.Header.NoticeDate),
-		DeliveryDate:      strings.TrimSpace(s.Header.DeliveryDate),
-		Operation:         strings.TrimSpace(s.Header.Operation),
-		Comments:          strings.TrimSpace(s.Header.Comments.Text),
-		Extrinsics:        mapExtrinsics(s.Header.Extrinsics),
-		CarrierDomain:     strings.TrimSpace(s.ShipControl.CarrierIdentifier.Domain),
-		CarrierIdentifier: strings.TrimSpace(s.ShipControl.CarrierIdentifier.Value),
-		TrackingNumber:    strings.TrimSpace(s.ShipControl.ShipmentIdentifier),
+		ShipmentID:   strings.TrimSpace(s.Header.ShipmentID),
+		NoticeDate:   strings.TrimSpace(s.Header.NoticeDate),
+		DeliveryDate: strings.TrimSpace(s.Header.DeliveryDate),
+		Operation:    strings.TrimSpace(s.Header.Operation),
+		Comments:     strings.TrimSpace(s.Header.Comments.Text),
+		Extrinsics:   mapExtrinsics(s.Header.Extrinsics),
+	}
+	if len(s.ShipControls) > 0 {
+		out.CarrierDomain = strings.TrimSpace(s.ShipControls[0].CarrierIdentifier.Domain)
+		out.CarrierIdentifier = strings.TrimSpace(s.ShipControls[0].CarrierIdentifier.Value)
+		out.TrackingNumber = strings.TrimSpace(s.ShipControls[0].ShipmentIdentifier)
+		if len(s.ShipControls) > 1 {
+			for _, sc := range s.ShipControls {
+				out.ShipControls = append(out.ShipControls, ShipControl{
+					CarrierDomain:     strings.TrimSpace(sc.CarrierIdentifier.Domain),
+					CarrierIdentifier: strings.TrimSpace(sc.CarrierIdentifier.Value),
+					TrackingNumber:    strings.TrimSpace(sc.ShipmentIdentifier),
+				})
+			}
+		}
 	}
 	totalItems := 0
 	var portions []ShipNoticePortion

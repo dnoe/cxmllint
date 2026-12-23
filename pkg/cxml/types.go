@@ -227,34 +227,35 @@ type OrderItem struct {
 
 // Order describes <OrderRequest>.
 type Order struct {
-	OrderID          string            `json:"order_id"`
-	OrderDate        string            `json:"order_date"`
-	Type             string            `json:"type,omitempty"`
-	OrderType        string            `json:"order_type,omitempty"`
-	OrderVersion     string            `json:"order_version,omitempty"`
-	Currency         string            `json:"currency"`
-	MinorUnitScale   int               `json:"minor_unit_scale"`
-	HasReportedTotal bool              `json:"-"`
-	ReportedTotalMin int64             `json:"reported_total_minor"`
-	ReportedTotal    string            `json:"reported_total"`
-	ComputedSubMin   int64             `json:"computed_subtotal_minor"`
-	ComputedSub      string            `json:"computed_subtotal"`
-	HasShipping      bool              `json:"-"`
-	ShippingMinor    int64             `json:"shipping_minor,omitempty"`
-	Shipping         string            `json:"shipping,omitempty"`
-	HasTax           bool              `json:"-"`
-	TaxMinor         int64             `json:"tax_minor,omitempty"`
-	Tax              string            `json:"tax,omitempty"`
-	ComputedTotalMin int64             `json:"computed_total_minor"`
-	ComputedTotal    string            `json:"computed_total"`
-	Reconciled       bool              `json:"reconciled"`
-	PaymentTermDays  int               `json:"payment_term_days,omitempty"`
-	BillTo           *Address          `json:"bill_to,omitempty"`
-	ShipTo           *Address          `json:"ship_to,omitempty"`
-	Contacts         []Contact         `json:"contacts,omitempty"`
-	Comments         string            `json:"comments,omitempty"`
-	Extrinsics       map[string]string `json:"extrinsics,omitempty"`
-	Items            []OrderItem       `json:"items"`
+	OrderID              string            `json:"order_id"`
+	OrderDate            string            `json:"order_date"`
+	Type                 string            `json:"type,omitempty"`
+	OrderType            string            `json:"order_type,omitempty"`
+	OrderVersion         string            `json:"order_version,omitempty"`
+	Currency             string            `json:"currency"`
+	MinorUnitScale       int               `json:"minor_unit_scale"`
+	HasReportedTotal     bool              `json:"-"`
+	ReportedTotalMin     int64             `json:"reported_total_minor"`
+	ReportedTotal        string            `json:"reported_total"`
+	ComputedSubMin       int64             `json:"computed_subtotal_minor"`
+	ComputedSub          string            `json:"computed_subtotal"`
+	HasShipping          bool              `json:"-"`
+	ShippingMinor        int64             `json:"shipping_minor,omitempty"`
+	Shipping             string            `json:"shipping,omitempty"`
+	HasTax               bool              `json:"-"`
+	TaxMinor             int64             `json:"tax_minor,omitempty"`
+	Tax                  string            `json:"tax,omitempty"`
+	ComputedTotalMin     int64             `json:"computed_total_minor"`
+	ComputedTotal        string            `json:"computed_total"`
+	Reconciled           bool              `json:"reconciled"`
+	TotalIncludesCharges bool              `json:"-"`
+	PaymentTermDays      int               `json:"payment_term_days,omitempty"`
+	BillTo               *Address          `json:"bill_to,omitempty"`
+	ShipTo               *Address          `json:"ship_to,omitempty"`
+	Contacts             []Contact         `json:"contacts,omitempty"`
+	Comments             string            `json:"comments,omitempty"`
+	Extrinsics           map[string]string `json:"extrinsics,omitempty"`
+	Items                []OrderItem       `json:"items"`
 }
 
 // ConfirmationStatus captures an individual <ConfirmationStatus> inside a <ConfirmationItem>.
@@ -316,6 +317,13 @@ type ShipNoticePortion struct {
 	Items      []ShipNoticeItem `json:"items"`
 }
 
+// ShipControl captures a single <ShipControl> carrier/tracking block in <ShipNoticeRequest>.
+type ShipControl struct {
+	CarrierDomain     string `json:"carrier_domain,omitempty"`
+	CarrierIdentifier string `json:"carrier_identifier,omitempty"`
+	TrackingNumber    string `json:"tracking_number,omitempty"`
+}
+
 // ShipNotice describes <ShipNoticeRequest>.
 type ShipNotice struct {
 	ShipmentID        string              `json:"shipment_id"`
@@ -328,6 +336,7 @@ type ShipNotice struct {
 	CarrierDomain     string              `json:"carrier_domain,omitempty"`
 	CarrierIdentifier string              `json:"carrier_identifier,omitempty"`
 	TrackingNumber    string              `json:"tracking_number,omitempty"`
+	ShipControls      []ShipControl       `json:"ship_controls,omitempty"`
 	Comments          string              `json:"comments,omitempty"`
 	Extrinsics        map[string]string   `json:"extrinsics,omitempty"`
 	Items             []ShipNoticeItem    `json:"items"`
@@ -493,6 +502,7 @@ type SignatureInfo struct {
 	HasSignature    bool     `json:"has_signature"`
 	Verified        bool     `json:"verified"`
 	Trusted         bool     `json:"trusted"`
+	SignatureFormat string   `json:"signature_format,omitempty"`
 	SignatureMethod string   `json:"signature_method,omitempty"`
 	DigestMethod    string   `json:"digest_method,omitempty"`
 	ReferenceURIs   []string `json:"reference_uris,omitempty"`

@@ -173,6 +173,7 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 				})
 			}
 			isDelete := strings.EqualFold(ord.Type, "delete")
+			isBlanket := strings.EqualFold(ord.OrderType, "blanket")
 			for _, it := range ord.Items {
 				if it.Currency != "" && it.Currency != ord.Currency {
 					diags = append(diags, Diagnostic{
@@ -201,8 +202,22 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					Field:    "OrderRequestHeader.Total",
 					Message:  "OrderRequestHeader is missing required Total/Money amount.",
 				})
+			} else if isBlanket && !hasOverflow {
+				// cXML.dtd: For orderType="blanket", Total is the maximum commitment, not the line sum.
+				ord.Reconciled = true
 			} else if isDelete && (len(ord.Items) == 0 || ord.ReportedTotalMin == 0) && !hasOverflow {
 				ord.Reconciled = true
+			} else if ord.TotalIncludesCharges && !hasOverflow {
+				ord.Reconciled = true
+				diags = append(diags, Diagnostic{
+					Severity: "warning",
+					Code:     "WARN_ORDER_TOTAL_INCLUDES_CHARGES",
+					Field:    "OrderRequestHeader.Total",
+					Message: fmt.Sprintf(
+						"OrderRequestHeader/Total %s (%s) includes header shipping %s and/or tax %s; per cXML 1.2 it should equal the sum of ItemOut subtotals %s.",
+						ord.ReportedTotal, ord.Currency, ord.Shipping, ord.Tax, ord.ComputedSub,
+					),
+				})
 			} else if !ord.Reconciled || hasOverflow {
 				ord.Reconciled = false
 				diags = append(diags, Diagnostic{
@@ -210,8 +225,8 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					Code:     "ERR_SUMMARY_NET_MISMATCH",
 					Field:    "OrderRequestHeader.Total",
 					Message: fmt.Sprintf(
-						"Reported OrderRequest total %s (%s) differs from computed subtotal %s + shipping %s + tax %s = %s.",
-						ord.ReportedTotal, ord.Currency, ord.ComputedSub, ord.Shipping, ord.Tax, ord.ComputedTotal,
+						"Reported OrderRequest total %s (%s) differs from computed ItemOut subtotal sum %s.",
+						ord.ReportedTotal, ord.Currency, ord.ComputedSub,
 					),
 				})
 			}
@@ -219,20 +234,20 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 
 	case DocConfirmationRequest:
 		if conf := doc.Confirmation; conf != nil {
-			if strings.TrimSpace(conf.ConfirmID) == "" {
+			if strings.TrimSpace(conf.Type) == "" {
 				diags = append(diags, Diagnostic{
 					Severity: "error",
-					Code:     "ERR_MISSING_CONFIRM_ID",
-					Field:    "ConfirmationHeader.confirmID",
-					Message:  "ConfirmationHeader requires a non-empty confirmID attribute.",
+					Code:     "ERR_MISSING_CONFIRMATION_TYPE",
+					Field:    "ConfirmationHeader.type",
+					Message:  "ConfirmationHeader requires a non-empty type attribute.",
 				})
 			}
-			if strings.TrimSpace(conf.OrderID) == "" {
+			if strings.TrimSpace(conf.NoticeDate) == "" {
 				diags = append(diags, Diagnostic{
 					Severity: "error",
-					Code:     "ERR_MISSING_ORDER_ID",
-					Field:    "ConfirmationRequest.OrderReference.orderID",
-					Message:  "ConfirmationRequest requires OrderReference/@orderID.",
+					Code:     "ERR_MISSING_NOTICE_DATE",
+					Field:    "ConfirmationHeader.noticeDate",
+					Message:  "ConfirmationHeader requires a non-empty noticeDate attribute.",
 				})
 			}
 			for _, it := range conf.Items {
@@ -315,6 +330,14 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					Code:     "ERR_MISSING_SHIPMENT_ID",
 					Field:    "ShipNoticeHeader.shipmentID",
 					Message:  "ShipNoticeHeader requires a non-empty shipmentID attribute.",
+				})
+			}
+			if strings.TrimSpace(sn.NoticeDate) == "" {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_MISSING_NOTICE_DATE",
+					Field:    "ShipNoticeHeader.noticeDate",
+					Message:  "ShipNoticeHeader requires a non-empty noticeDate attribute.",
 				})
 			}
 			items := sn.Items

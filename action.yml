@@ -62,8 +62,14 @@ runs:
         fi
 
         OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        EXT="tar.gz"
         case "$OS" in
           linux|darwin) ;;
+          mingw*|msys*|cygwin*|windows*)
+            OS="windows"
+            EXT="zip"
+            BIN_NAME="cxmllint.exe"
+            ;;
           *) echo "::error::Unsupported OS: $OS"; exit 1 ;;
         esac
 
@@ -86,7 +92,7 @@ runs:
         fi
 
         VER="${TAG#v}"
-        ASSET="${BIN_NAME}_${VER}_${OS}_${ARCH}.tar.gz"
+        ASSET="${BIN_NAME%.exe}_${VER}_${OS}_${ARCH}.${EXT}"
         BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
         echo "Downloading ${ASSET} (${TAG})..."
@@ -117,7 +123,11 @@ runs:
           exit 1
         fi
 
-        tar -xzf "${TMP_DIR}/${ASSET}" -C "$BIN_DIR"
+        if [ "$EXT" = "zip" ]; then
+          python3 -m zipfile -e "${TMP_DIR}/${ASSET}" "$BIN_DIR"
+        else
+          tar -xzf "${TMP_DIR}/${ASSET}" -C "$BIN_DIR"
+        fi
         if [ ! -f "${BIN_DIR}/${BIN_NAME}" ]; then
           FOUND_BIN="$(find "$BIN_DIR" -type f -name "$BIN_NAME" | head -n 1)"
           if [ -z "$FOUND_BIN" ]; then
@@ -126,7 +136,7 @@ runs:
           fi
           mv "$FOUND_BIN" "${BIN_DIR}/${BIN_NAME}"
         fi
-        chmod +x "${BIN_DIR}/${BIN_NAME}"
+        chmod +x "${BIN_DIR}/${BIN_NAME}" || true
 
         echo "bin=${BIN_DIR}/${BIN_NAME}" >> "$GITHUB_OUTPUT"
         echo "version=${TAG}" >> "$GITHUB_OUTPUT"
@@ -228,7 +238,7 @@ runs:
 
         for path in targets:
             checked += 1
-            cmd = [bin_path, "check", "--json", *base_flags, path]
+            cmd = [bin_path, "check", "--json", *base_flags, "--", path]
             proc = subprocess.run(cmd, capture_output=True, text=True)
 
             data = None
@@ -245,7 +255,7 @@ runs:
 
             if isinstance(data, dict):
                 if data.get("error"):
-                    errors.append((None, str(data["error"])))
+                    errors.append(str(data["error"]))
                 doc = data.get("document")
                 diags = doc.get("diagnostics") if isinstance(doc, dict) else data.get("diagnostics")
                 for diag in diags or []:
@@ -284,7 +294,7 @@ runs:
             else:
                 status = "PASS"
                 if warnings:
-                    detail = f"{len(warnings)} warning(s): {warnings[0][1]}"
+                    detail = f"{len(warnings)} warning(s): {warnings[0]}"
                 else:
                     detail = "OK"
 

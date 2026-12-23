@@ -283,13 +283,28 @@ func checkParentChildCardinality(parent *structFrame, child xml.Name) error {
 				return fmt.Errorf("%w: <Credential> may contain at most one authentication element", ErrMalformedXML)
 			}
 		}
-	case "Request", "Message":
+	case "Request":
 		total := 0
 		for _, n := range parent.counts {
 			total += n
 		}
 		if total > 1 {
-			return fmt.Errorf("%w: <%s> must contain exactly one payload element", ErrMalformedXML, parent.local)
+			return fmt.Errorf("%w: <Request> must contain exactly one payload element", ErrMalformedXML)
+		}
+	case "Message":
+		// cXML.dtd: <!ELEMENT Message (Status?, %cxml.messages;)>
+		if child.Local == "Status" && c > 1 {
+			return fmt.Errorf("%w: multiple <Status> elements in <Message> are prohibited", ErrMalformedXML)
+		}
+		payloadTotal := 0
+		for k, n := range parent.counts {
+			if k == "Status" {
+				continue
+			}
+			payloadTotal += n
+		}
+		if payloadTotal > 1 {
+			return fmt.Errorf("%w: <Message> must contain exactly one payload element", ErrMalformedXML)
 		}
 	case "OrderRequest":
 		if child.Local == "OrderRequestHeader" && c > 1 {
@@ -353,11 +368,9 @@ func checkParentChildCardinality(parent *structFrame, child xml.Name) error {
 			}
 		}
 	case "ShipNoticeRequest":
-		switch child.Local {
-		case "ShipNoticeHeader", "ShipControl":
-			if c > 1 {
-				return fmt.Errorf("%w: multiple <%s> elements in <ShipNoticeRequest> are prohibited", ErrMalformedXML, child.Local)
-			}
+		// Fulfill.dtd: <!ELEMENT ShipNoticeRequest (ShipNoticeHeader, ShipControl*, ShipNoticePortion*)>
+		if child.Local == "ShipNoticeHeader" && c > 1 {
+			return fmt.Errorf("%w: multiple <ShipNoticeHeader> elements in <ShipNoticeRequest> are prohibited", ErrMalformedXML)
 		}
 	case "StatusUpdateRequest":
 		switch child.Local {

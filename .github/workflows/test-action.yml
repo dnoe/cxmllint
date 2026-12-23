@@ -39,6 +39,61 @@ jobs:
           test "${CHECKED}" = "2"
           test "${FAILED}" = "0"
 
+      - name: Run cxmllint action on XXE parse error fixture (source)
+        id: lint-xxe
+        continue-on-error: true
+        uses: ./
+        with:
+          files: conformance/testdata/19_xxe_entity_bomb.xml
+          version: source
+
+      - name: Verify XXE error handling
+        shell: bash
+        env:
+          CHECKED: ${{ steps.lint-xxe.outputs.checked }}
+          FAILED: ${{ steps.lint-xxe.outputs.failed }}
+          OUTCOME: ${{ steps.lint-xxe.outcome }}
+        run: |
+          test "${OUTCOME}" = "failure"
+          test "${CHECKED}" = "1"
+          test "${FAILED}" = "1"
+
+      - name: Run cxmllint action on diagnostic error fixture (source)
+        id: lint-diag
+        continue-on-error: true
+        uses: ./
+        with:
+          files: conformance/testdata/06_ariba_missing_unspsc.xml
+          version: source
+
+      - name: Verify diagnostic error handling
+        shell: bash
+        env:
+          CHECKED: ${{ steps.lint-diag.outputs.checked }}
+          FAILED: ${{ steps.lint-diag.outputs.failed }}
+          OUTCOME: ${{ steps.lint-diag.outcome }}
+        run: |
+          test "${OUTCOME}" = "failure"
+          test "${CHECKED}" = "1"
+          test "${FAILED}" = "1"
+
+      - name: Run cxmllint action on OCI warning fixture (source)
+        id: lint-warn
+        uses: ./
+        with:
+          files: conformance/testdata/17_sap_oci4_truncation.oci
+          version: source
+
+      - name: Verify OCI warning summary text
+        shell: bash
+        env:
+          CHECKED: ${{ steps.lint-warn.outputs.checked }}
+          FAILED: ${{ steps.lint-warn.outputs.failed }}
+        run: |
+          test "${CHECKED}" = "1"
+          test "${FAILED}" = "0"
+          grep -q "WARN_OCI_DESC_TRUNCATED_40" "${GITHUB_STEP_SUMMARY}"
+
       - name: Run cxmllint action (latest release)
         id: lint
         uses: ./

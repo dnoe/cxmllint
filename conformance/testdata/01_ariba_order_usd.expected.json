@@ -10,7 +10,10 @@
   "subtotal_minor": 11875,
   "shipping_minor": 1250,
   "tax_minor": 825,
-  "total_minor": 13950,
+  "total_minor": 11875,
+  "diagnostic_codes": [
+    "WARN_ORDER_TOTAL_INCLUDES_CHARGES"
+  ],
   "extrinsics": {
     "CostCenter": "CC-4410"
   },

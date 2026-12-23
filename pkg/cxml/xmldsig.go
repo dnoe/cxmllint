@@ -13,10 +13,12 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"io"
 	"math/big"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
@@ -729,10 +731,101 @@ func writeC14NAttrValue(buf *bytes.Buffer, s string) {
 	}
 }
 
-func verifyXMLDSig(cleaned []byte, doc *Document, trustedCerts []*x509.Certificate, trustedKeys []crypto.PublicKey) []Diagnostic {
-	root, err := parseXMLDOM(cleaned)
+func hasSignatureToken(raw []byte) bool {
+	return bytes.Contains(raw, []byte("Signature"))
+}
+
+func transcodeXMLToUTF8(raw []byte) ([]byte, error) {
+	enc := detectXMLDeclEncoding(raw)
+	if enc == "" || strings.EqualFold(enc, "utf-8") || strings.EqualFold(enc, "utf8") {
+		return raw, nil
+	}
+	r, err := cxmlCharsetReader(enc, bytes.NewReader(raw))
 	if err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(r, MaxDocumentBytes*4+1))
+}
+
+func detectXMLDeclEncoding(raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if !bytes.HasPrefix(trimmed, []byte("<?xml")) {
+		return ""
+	}
+	end := bytes.Index(trimmed, []byte("?>"))
+	if end < 0 || end > 256 {
+		return ""
+	}
+	decl := string(trimmed[:end])
+	idx := strings.Index(decl, "encoding")
+	if idx < 0 {
+		return ""
+	}
+	rest := strings.TrimSpace(decl[idx+len("encoding"):])
+	if !strings.HasPrefix(rest, "=") {
+		return ""
+	}
+	rest = strings.TrimSpace(rest[1:])
+	if len(rest) < 2 || (rest[0] != '"' && rest[0] != '\'') {
+		return ""
+	}
+	q := rest[0]
+	closeIdx := strings.IndexByte(rest[1:], q)
+	if closeIdx < 0 {
+		return ""
+	}
+	return strings.TrimSpace(rest[1 : 1+closeIdx])
+}
+
+func verifyXMLDSig(cleaned []byte, doc *Document, trustedCerts []*x509.Certificate, trustedKeys []crypto.PublicKey) []Diagnostic {
+	return verifyXMLDSigWithOpts(cleaned, doc, ParseOptions{
+		TrustedCerts: trustedCerts,
+		TrustedKeys:  trustedKeys,
+	})
+}
+
+func verifyXMLDSigWithOpts(cleaned []byte, doc *Document, opts ParseOptions) []Diagnostic {
+	if !hasSignatureToken(cleaned) {
+		if opts.RequireSignature {
+			doc.Signature = &SignatureInfo{
+				HasSignature: false,
+				Error:        "missing required XMLDSig Signature element",
+			}
+			return []Diagnostic{{
+				Severity: "error",
+				Code:     "ERR_XMLDSIG_MISSING",
+				Field:    "cXML.Signature",
+				Message:  doc.Signature.Error,
+			}}
+		}
 		return nil
+	}
+	utf8Bytes, encErr := transcodeXMLToUTF8(cleaned)
+	if encErr != nil {
+		doc.Signature = &SignatureInfo{
+			HasSignature: true,
+			Error:        fmt.Sprintf("failed to decode signed XML encoding: %v", encErr),
+		}
+		return []Diagnostic{{
+			Severity: "error",
+			Code:     "ERR_XMLDSIG_INVALID",
+			Field:    "cXML.Signature",
+			Message:  doc.Signature.Error,
+		}}
+	}
+	root, err := parseXMLDOM(utf8Bytes)
+	if err != nil {
+		// Never fail open when a Signature token is present.
+		doc.Signature = &SignatureInfo{
+			HasSignature: true,
+			Error:        fmt.Sprintf("failed to parse signed XML DOM: %v", err),
+		}
+		return []Diagnostic{{
+			Severity: "error",
+			Code:     "ERR_XMLDSIG_INVALID",
+			Field:    "cXML.Signature",
+			Message:  doc.Signature.Error,
+		}}
 	}
 	sigs := root.childrenByName(xmlDSigNS, "Signature")
 	// Also detect misplaced ds:Signature elements inside non-root containers (possible XSW).
@@ -752,6 +845,18 @@ func verifyXMLDSig(cleaned []byte, doc *Document, trustedCerts []*x509.Certifica
 	findNested(root)
 
 	if len(sigs) == 0 && len(misplacedSigs) == 0 {
+		if opts.RequireSignature {
+			doc.Signature = &SignatureInfo{
+				HasSignature: false,
+				Error:        "missing required XMLDSig Signature element",
+			}
+			return []Diagnostic{{
+				Severity: "error",
+				Code:     "ERR_XMLDSIG_MISSING",
+				Field:    "cXML.Signature",
+				Message:  doc.Signature.Error,
+			}}
+		}
 		return nil
 	}
 	if len(sigs) == 0 && len(misplacedSigs) > 0 {
@@ -769,10 +874,14 @@ func verifyXMLDSig(cleaned []byte, doc *Document, trustedCerts []*x509.Certifica
 
 	// Collect all IDs in document to ensure uniqueness (prevents XSW ID shadowing).
 	idCounts := make(map[string]int)
+	idNodes := make(map[string]*domNode)
 	var collectIDs func(*domNode)
 	collectIDs = func(n *domNode) {
 		if id := n.idValue(); id != "" {
 			idCounts[id]++
+			if idCounts[id] == 1 {
+				idNodes[id] = n
+			}
 		}
 		for _, ch := range n.Children {
 			if ch.Kind == domElement {
@@ -782,13 +891,21 @@ func verifyXMLDSig(cleaned []byte, doc *Document, trustedCerts []*x509.Certifica
 	}
 	collectIDs(root)
 
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+
 	var diags []Diagnostic
 	allVerified := true
 	allTrusted := true
 	info := &SignatureInfo{HasSignature: true}
 
 	for _, sigNode := range sigs {
-		sInfo, sDiags := verifySingleSignature(root, sigNode, idCounts, trustedCerts, trustedKeys)
+		sInfo, sDiags := verifySingleSignature(root, sigNode, idCounts, idNodes, doc, opts.TrustedCerts, opts.TrustedKeys, now)
+		if info.SignatureFormat == "" {
+			info.SignatureFormat = sInfo.SignatureFormat
+		}
 		if info.SignatureMethod == "" {
 			info.SignatureMethod = sInfo.SignatureMethod
 		}
@@ -820,11 +937,50 @@ func verifyXMLDSig(cleaned []byte, doc *Document, trustedCerts []*x509.Certifica
 	return diags
 }
 
+func isAllowedDSObjectChild(ch *domNode) bool {
+	if ch.Local == "cXMLSignedInfo" {
+		return true
+	}
+	if ch.Local == "QualifyingProperties" && (ch.Space == "" || strings.Contains(ch.Space, "xades") || strings.Contains(ch.Space, "etsi.org")) {
+		return true
+	}
+	return false
+}
+
+func findCXMLPayloadNode(root *domNode) *domNode {
+	var found *domNode
+	for _, ch := range root.Children {
+		if ch.Kind != domElement {
+			continue
+		}
+		switch ch.Local {
+		case "Request", "Message", "Response":
+			if found != nil {
+				return nil
+			}
+			found = ch
+		}
+	}
+	return found
+}
+
+func isDescendantOf(node, ancestor *domNode) bool {
+	for p := node; p != nil; p = p.Parent {
+		if p == ancestor {
+			return true
+		}
+	}
+	return false
+}
+
 func verifySingleSignature(
 	root, sigNode *domNode,
 	idCounts map[string]int,
+	idNodes map[string]*domNode,
+	doc *Document,
 	trustedCerts []*x509.Certificate,
 	trustedKeys []crypto.PublicKey,
+	now time.Time,
 ) (SignatureInfo, []Diagnostic) {
 	var info SignatureInfo
 	info.HasSignature = true
@@ -839,6 +995,22 @@ func verifySingleSignature(
 			Field:    field,
 			Message:  msg,
 		}}
+	}
+
+	// Forbid decoy procurement elements inside <ds:Signature><ds:Object>.
+	var cxmlSignedInfoNode *domNode
+	for _, obj := range sigNode.childrenByName(xmlDSigNS, "Object") {
+		for _, ch := range obj.Children {
+			if ch.Kind != domElement {
+				continue
+			}
+			if !isAllowedDSObjectChild(ch) {
+				return fail("ERR_XMLDSIG_XSW", "Signature.Object", fmt.Sprintf("Unexpected element <%s> inside <ds:Object> is prohibited.", ch.Local))
+			}
+			if ch.Local == "cXMLSignedInfo" {
+				cxmlSignedInfoNode = ch
+			}
+		}
 	}
 
 	signedInfo := sigNode.childByName(xmlDSigNS, "SignedInfo")
@@ -878,19 +1050,50 @@ func verifySingleSignature(
 		return fail("ERR_XMLDSIG_XSW", "cXML.Id", fmt.Sprintf("Duplicate XML ID %q detected (XML Signature Wrapping).", rootID))
 	}
 
+	payloadNode := findCXMLPayloadNode(root)
 	coversRoot := false
+	coversPayload := false
 	for _, ref := range refs {
 		uri := strings.TrimSpace(ref.attrVal("URI"))
 		info.ReferenceURIs = append(info.ReferenceURIs, uri)
+		var target *domNode
+		var isRootEnveloped bool
 		switch {
 		case uri == "":
+			target = root
+			isRootEnveloped = true
 			coversRoot = true
 		case strings.HasPrefix(uri, "#"):
 			targetID := uri[1:]
-			if rootID == "" || targetID != rootID {
-				return fail("ERR_XMLDSIG_XSW", "Reference.URI", fmt.Sprintf("Reference URI %q does not target root <cXML> (possible XSW attack).", uri))
+			if targetID == "" {
+				return fail("ERR_XMLDSIG_XSW", "Reference.URI", "Empty fragment Reference URI '#' is prohibited.")
 			}
-			coversRoot = true
+			if idCounts[targetID] != 1 {
+				return fail("ERR_XMLDSIG_XSW", "Reference.URI", fmt.Sprintf("Reference URI %q does not uniquely resolve (count=%d).", uri, idCounts[targetID]))
+			}
+			t := idNodes[targetID]
+			switch {
+			case rootID != "" && targetID == rootID && t == root:
+				target = root
+				isRootEnveloped = true
+				coversRoot = true
+			case payloadNode != nil && t == payloadNode:
+				// cXML 1.2 signatureVersion="1.0": Reference targets <Request>/<Message>/<Response>.
+				target = payloadNode
+				coversPayload = true
+			case cxmlSignedInfoNode != nil && t == cxmlSignedInfoNode:
+				target = cxmlSignedInfoNode
+				if pid := strings.TrimSpace(t.attrVal("payloadID")); pid != "" && doc != nil && pid != doc.PayloadID {
+					return fail("ERR_XMLDSIG_XSW", "cXMLSignedInfo.payloadID", fmt.Sprintf("cXMLSignedInfo payloadID %q does not match cXML/@payloadID %q.", pid, doc.PayloadID))
+				}
+				if sv := strings.TrimSpace(t.attrVal("signatureVersion")); sv != "" && doc != nil && doc.SignatureVersion != "" && sv != doc.SignatureVersion {
+					return fail("ERR_XMLDSIG_XSW", "cXMLSignedInfo.signatureVersion", fmt.Sprintf("cXMLSignedInfo signatureVersion %q does not match cXML/@signatureVersion %q.", sv, doc.SignatureVersion))
+				}
+			case t.Local == "SignedProperties" && isDescendantOf(t, sigNode) && (t.Space == "" || strings.Contains(t.Space, "xades") || strings.Contains(t.Space, "etsi.org")):
+				target = t
+			default:
+				return fail("ERR_XMLDSIG_XSW", "Reference.URI", fmt.Sprintf("Reference URI %q does not target root <cXML> or cXML 1.2 signed payload (possible XSW attack).", uri))
+			}
 		default:
 			return fail("ERR_XMLDSIG_XSW", "Reference.URI", fmt.Sprintf("External or non-root Reference URI %q is prohibited.", uri))
 		}
@@ -917,7 +1120,7 @@ func verifySingleSignature(
 				}
 			}
 		}
-		if !hasEnveloped {
+		if isRootEnveloped && !hasEnveloped {
 			return fail("ERR_XMLDSIG_TRANSFORM_REJECTED", "Reference.Transforms", "Enveloped root Reference must include the enveloped-signature transform.")
 		}
 
@@ -939,7 +1142,11 @@ func verifySingleSignature(
 		if err != nil {
 			return fail("ERR_XMLDSIG_INVALID", "Reference.DigestValue", "Invalid base64 in <DigestValue>.")
 		}
-		refBytes, err := canonicalizeNode(root, sigNode, refC14NAlg, refIncPrefixes)
+		var omit *domNode
+		if isRootEnveloped || hasEnveloped {
+			omit = sigNode
+		}
+		refBytes, err := canonicalizeNode(target, omit, refC14NAlg, refIncPrefixes)
 		if err != nil {
 			return fail("ERR_XMLDSIG_TRANSFORM_REJECTED", "Reference.Transforms", err.Error())
 		}
@@ -948,8 +1155,13 @@ func verifySingleSignature(
 			return fail("ERR_XMLDSIG_INVALID", "Reference.DigestValue", "XMLDSig digest verification failed; document was modified after signing.")
 		}
 	}
-	if !coversRoot {
-		return fail("ERR_XMLDSIG_XSW", "SignedInfo.Reference", "XMLDSig does not cover root <cXML>.")
+	if !coversRoot && !coversPayload {
+		return fail("ERR_XMLDSIG_XSW", "SignedInfo.Reference", "XMLDSig does not cover root <cXML> or its payload element.")
+	}
+	if coversPayload {
+		info.SignatureFormat = "cxml-1.2-xades"
+	} else {
+		info.SignatureFormat = "enveloped"
 	}
 
 	sigValNode := sigNode.childByName(xmlDSigNS, "SignatureValue")
@@ -990,9 +1202,9 @@ func verifySingleSignature(
 			Message:  info.Error,
 		}}
 	}
-	if !isSignerTrusted(pubKey, certs, trustedCerts, trustedKeys) {
+	if !isSignerTrusted(pubKey, certs, trustedCerts, trustedKeys, now) {
 		info.Trusted = false
-		info.Error = "XMLDSig signer certificate or public key is not trusted."
+		info.Error = "XMLDSig signer certificate or public key is not trusted or has expired."
 		return info, []Diagnostic{{
 			Severity: "error",
 			Code:     "ERR_XMLDSIG_UNTRUSTED",
@@ -1113,6 +1325,14 @@ func verifyAsymmetricSig(pub crypto.PublicKey, keyKind string, hAlg crypto.Hash,
 		if !ok {
 			return errors.New("XMLDSig SignatureMethod requires RSA public key")
 		}
+		if rsaPub.N == nil || rsaPub.N.BitLen() < 2048 {
+			return fmt.Errorf("RSA public key must be at least 2048 bits (got %d)", func() int {
+				if rsaPub.N == nil {
+					return 0
+				}
+				return rsaPub.N.BitLen()
+			}())
+		}
 		if err := rsa.VerifyPKCS1v15(rsaPub, hAlg, digest, sigBytes); err != nil {
 			return fmt.Errorf("RSA signature verification failed: %w", err)
 		}
@@ -1137,11 +1357,17 @@ func verifyAsymmetricSig(pub crypto.PublicKey, keyKind string, hAlg crypto.Hash,
 	}
 }
 
-func isSignerTrusted(pub crypto.PublicKey, certs []*x509.Certificate, trustedCerts []*x509.Certificate, trustedKeys []crypto.PublicKey) bool {
+func isSignerTrusted(pub crypto.PublicKey, certs []*x509.Certificate, trustedCerts []*x509.Certificate, trustedKeys []crypto.PublicKey, now time.Time) bool {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	if len(certs) > 0 && len(trustedCerts) > 0 {
 		leaf := certs[0]
 		for _, tc := range trustedCerts {
 			if bytes.Equal(leaf.Raw, tc.Raw) {
+				if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
+					return false
+				}
 				return true
 			}
 		}
@@ -1156,6 +1382,7 @@ func isSignerTrusted(pub crypto.PublicKey, certs []*x509.Certificate, trustedCer
 		if _, err := leaf.Verify(x509.VerifyOptions{
 			Roots:         roots,
 			Intermediates: inter,
+			CurrentTime:   now,
 			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 		}); err == nil {
 			return true

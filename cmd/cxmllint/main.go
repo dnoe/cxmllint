@@ -3,7 +3,10 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"flag"
 	"fmt"
 	"io"
@@ -22,7 +25,7 @@ import (
 )
 
 var (
-	version = "0.1.10"
+	version = "0.1.11"
 	commit  = "dev"
 )
 
@@ -285,17 +288,102 @@ func checkSinglePayload(label string, raw []byte, opts cxml.ParseOptions, conten
 	return errCount, payload, summary, doc.Diagnostics, nil
 }
 
+func loadTrustedCertsFile(path string) ([]*x509.Certificate, error) {
+	pemBytes, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []*x509.Certificate
+	for len(pemBytes) > 0 {
+		var blk *pem.Block
+		blk, pemBytes = pem.Decode(pemBytes)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(blk.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("invalid certificate in %s: %w", path, err)
+		}
+		out = append(out, cert)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no PEM certificates found in %s", path)
+	}
+	return out, nil
+}
+
+func loadTrustedKeysFile(path string) ([]crypto.PublicKey, error) {
+	pemBytes, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []crypto.PublicKey
+	for len(pemBytes) > 0 {
+		var blk *pem.Block
+		blk, pemBytes = pem.Decode(pemBytes)
+		if blk == nil {
+			break
+		}
+		if blk.Type != "PUBLIC KEY" {
+			continue
+		}
+		pub, err := x509.ParsePKIXPublicKey(blk.Bytes)
+		if err != nil {
+			return nil, fmt.Errorf("invalid public key in %s: %w", path, err)
+		}
+		out = append(out, pub)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no PEM public keys found in %s", path)
+	}
+	return out, nil
+}
+
+type multiStringFlag []string
+
+func (m *multiStringFlag) String() string { return strings.Join(*m, ",") }
+func (m *multiStringFlag) Set(v string) error {
+	*m = append(*m, v)
+	return nil
+}
+
 func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "emit JSON report")
 	rounding := fs.String("rounding", "half_up", "rounding mode (half_up|half_even)")
 	contentType := fs.String("content-type", "", "optional MIME Content-Type (e.g. multipart/related)")
+	requireSig := fs.Bool("require-signature", false, "require a valid trusted XMLDSig signature")
+	var trustedCertPaths, trustedKeyPaths multiStringFlag
+	fs.Var(&trustedCertPaths, "trusted-cert", "PEM file containing trusted X.509 certificate(s) (repeatable)")
+	fs.Var(&trustedKeyPaths, "trusted-key", "PEM file containing trusted public key(s) (repeatable)")
 	if err := fs.Parse(permuteFlags(fs, args)); err != nil {
 		return 2
 	}
 
-	opts := cxml.ParseOptions{Rounding: cxml.ParseRoundingMode(*rounding)}
+	opts := cxml.ParseOptions{
+		Rounding:         cxml.ParseRoundingMode(*rounding),
+		RequireSignature: *requireSig,
+	}
+	for _, cp := range trustedCertPaths {
+		certs, err := loadTrustedCertsFile(cp)
+		if err != nil {
+			fmt.Fprintf(stderr, "cxmllint check: --trusted-cert: %v\n", err)
+			return 2
+		}
+		opts.TrustedCerts = append(opts.TrustedCerts, certs...)
+	}
+	for _, kp := range trustedKeyPaths {
+		keys, err := loadTrustedKeysFile(kp)
+		if err != nil {
+			fmt.Fprintf(stderr, "cxmllint check: --trusted-key: %v\n", err)
+			return 2
+		}
+		opts.TrustedKeys = append(opts.TrustedKeys, keys...)
+	}
 	pos := fs.Args()
 	if len(pos) <= 1 {
 		label := "-"

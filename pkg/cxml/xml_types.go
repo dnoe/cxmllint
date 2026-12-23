@@ -66,6 +66,7 @@ type xmlRequest struct {
 
 type xmlMessage struct {
 	DeploymentMode       string                   `xml:"deploymentMode,attr"`
+	Status               *xmlStatus               `xml:"Status"`
 	PunchOutOrderMessage *xmlPunchOutOrderMessage `xml:"PunchOutOrderMessage"`
 	Other                []xmlRawChild            `xml:",any"`
 }
@@ -176,18 +177,31 @@ type xmlOrderRequestHeader struct {
 	Extrinsics   []xmlExtrinsic  `xml:"Extrinsic"`
 }
 
+type xmlBlanketItemDetail struct {
+	Description     xmlLangText         `xml:"Description"`
+	UnitPrice       *xmlUnitPrice       `xml:"UnitPrice"`
+	UnitOfMeasure   string              `xml:"UnitOfMeasure"`
+	Classifications []xmlClassification `xml:"Classification"`
+	Extrinsics      []xmlExtrinsic      `xml:"Extrinsic"`
+}
+
+type xmlUnitPrice struct {
+	Money xmlMoney `xml:"Money"`
+}
+
 type xmlItemOut struct {
-	Quantity              string         `xml:"quantity,attr"`
-	LineNumber            string         `xml:"lineNumber,attr"`
-	ItemType              string         `xml:"itemType,attr"`
-	ParentLineNumber      string         `xml:"parentLineNumber,attr"`
-	RequestedDeliveryDate string         `xml:"requestedDeliveryDate,attr"`
-	ItemID                xmlItemID      `xml:"ItemID"`
-	ItemDetail            xmlItemDetail  `xml:"ItemDetail"`
-	Shipping              *xmlMoneyDesc  `xml:"Shipping"`
-	Tax                   *xmlTax        `xml:"Tax"`
-	Comments              xmlLangText    `xml:"Comments"`
-	Extrinsics            []xmlExtrinsic `xml:"Extrinsic"`
+	Quantity              string                `xml:"quantity,attr"`
+	LineNumber            string                `xml:"lineNumber,attr"`
+	ItemType              string                `xml:"itemType,attr"`
+	ParentLineNumber      string                `xml:"parentLineNumber,attr"`
+	RequestedDeliveryDate string                `xml:"requestedDeliveryDate,attr"`
+	ItemID                xmlItemID             `xml:"ItemID"`
+	ItemDetail            xmlItemDetail         `xml:"ItemDetail"`
+	BlanketItemDetail     *xmlBlanketItemDetail `xml:"BlanketItemDetail"`
+	Shipping              *xmlMoneyDesc         `xml:"Shipping"`
+	Tax                   *xmlTax               `xml:"Tax"`
+	Comments              xmlLangText           `xml:"Comments"`
+	Extrinsics            []xmlExtrinsic        `xml:"Extrinsic"`
 }
 
 type xmlConfirmationRequest struct {
@@ -227,6 +241,14 @@ type xmlShipNoticePortion struct {
 	} `xml:"ShipNoticeItem"`
 }
 
+type xmlShipControl struct {
+	CarrierIdentifier struct {
+		Domain string `xml:"domain,attr"`
+		Value  string `xml:",chardata"`
+	} `xml:"CarrierIdentifier"`
+	ShipmentIdentifier string `xml:"ShipmentIdentifier"`
+}
+
 type xmlShipNoticeRequest struct {
 	Header struct {
 		ShipmentID   string         `xml:"shipmentID,attr"`
@@ -236,14 +258,8 @@ type xmlShipNoticeRequest struct {
 		Comments     xmlLangText    `xml:"Comments"`
 		Extrinsics   []xmlExtrinsic `xml:"Extrinsic"`
 	} `xml:"ShipNoticeHeader"`
-	ShipControl struct {
-		CarrierIdentifier struct {
-			Domain string `xml:"domain,attr"`
-			Value  string `xml:",chardata"`
-		} `xml:"CarrierIdentifier"`
-		ShipmentIdentifier string `xml:"ShipmentIdentifier"`
-	} `xml:"ShipControl"`
-	Portions []xmlShipNoticePortion `xml:"ShipNoticePortion"`
+	ShipControls []xmlShipControl       `xml:"ShipControl"`
+	Portions     []xmlShipNoticePortion `xml:"ShipNoticePortion"`
 }
 
 type xmlInvoiceDetailRequest struct {
