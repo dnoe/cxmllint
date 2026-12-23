@@ -70,13 +70,15 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 		return info, fmt.Errorf("%w: empty XML payload", ErrMalformedXML)
 	}
 
-	// Single-pass byte scan: reject NUL bytes, inspect prolog/DTD/CDATA/comments/PIs,
-	// and validate XML entity & character references outside skipped spans.
+	// Single-pass byte scan: reject illegal XML 1.0 C0 control bytes, inspect prolog/DTD/CDATA/comments/PIs,
+	// reject non-whitespace pre-root text, and validate XML entity & character references outside skipped spans.
 	doctypeCount := 0
 	rootStarted := false
 	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] == 0 {
+		if b := trimmed[i]; b == 0 {
 			return info, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
+		} else if b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D {
+			return info, fmt.Errorf("%w: illegal XML 1.0 control byte 0x%02X", ErrMalformedXML, b)
 		}
 		if trimmed[i] == '<' {
 			if bytes.HasPrefix(trimmed[i:], []byte("<?")) {
@@ -169,6 +171,9 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 			}
 			continue
 		}
+		if !rootStarted && trimmed[i] != ' ' && trimmed[i] != '\t' && trimmed[i] != '\r' && trimmed[i] != '\n' {
+			return info, fmt.Errorf("%w: unexpected character data before root <cXML> element", ErrMalformedXML)
+		}
 		if trimmed[i] != '&' {
 			continue
 		}
@@ -185,16 +190,24 @@ func InspectProlog(raw []byte) (PrologInfo, error) {
 		ref := string(refBytes)
 		if strings.HasPrefix(ref, "#x") || strings.HasPrefix(ref, "#X") {
 			hexPart := ref[2:]
-			if len(hexPart) == 0 || len(hexPart) > 6 || !isHexDigits(hexPart) {
+			if len(hexPart) == 0 || !isHexDigits(hexPart) {
 				return info, fmt.Errorf("%w: invalid hex character reference &%s;", ErrMalformedXML, ref)
+			}
+			cp, err := parseCharRefCodePoint(hexPart, 16)
+			if err != nil || !isValidXML10Rune(cp) {
+				return info, fmt.Errorf("%w: invalid XML 1.0 character reference &%s;", ErrMalformedXML, ref)
 			}
 			i += semi + 1
 			continue
 		}
 		if strings.HasPrefix(ref, "#") {
 			decPart := ref[1:]
-			if len(decPart) == 0 || len(decPart) > 7 || !isDecDigits(decPart) {
+			if len(decPart) == 0 || !isDecDigits(decPart) {
 				return info, fmt.Errorf("%w: invalid decimal character reference &%s;", ErrMalformedXML, ref)
+			}
+			cp, err := parseCharRefCodePoint(decPart, 10)
+			if err != nil || !isValidXML10Rune(cp) {
+				return info, fmt.Errorf("%w: invalid XML 1.0 character reference &%s;", ErrMalformedXML, ref)
 			}
 			i += semi + 1
 			continue
@@ -390,6 +403,14 @@ func checkParentChildCardinality(parent *structFrame, child xml.Name) error {
 				return fmt.Errorf("%w: multiple response payload elements in <Response> are prohibited", ErrMalformedXML)
 			}
 		}
+	case "Total", "SubtotalAmount", "ShippingAmount", "SpecialHandlingAmount",
+		"GrossAmount", "NetAmount", "DepositAmount", "DueAmount",
+		"UnitPrice", "TaxAmount", "TaxableAmount", "Tax", "Shipping",
+		"InvoiceDetailDiscount", "Discount", "InvoiceDetailLineShipping",
+		"InvoiceDetailLineSpecialHandling", "TotalCharges", "TotalAllowances":
+		if child.Local == "Money" && c > 1 {
+			return fmt.Errorf("%w: multiple <Money> elements in <%s> are prohibited", ErrMalformedXML, parent.local)
+		}
 	}
 	return nil
 }
@@ -404,6 +425,7 @@ func checkStructureBounds(b []byte) error {
 	rootSeen := false
 	rootClosed := false
 	directiveCount := 0
+	dsigDepth := 0
 	var stack []structFrame
 	for {
 		tok, err := dec.Token()
@@ -452,6 +474,15 @@ func checkStructureBounds(b []byte) error {
 				if t.Name.Local != "cXML" {
 					return fmt.Errorf("%w: root element must be <cXML>, got <%s>", ErrMalformedXML, t.Name.Local)
 				}
+				if t.Name.Space != "" {
+					return fmt.Errorf("%w: root <cXML> element must not use a foreign namespace %q", ErrMalformedXML, t.Name.Space)
+				}
+			} else if dsigDepth == 0 {
+				if t.Name.Local == "Signature" && t.Name.Space == "http://www.w3.org/2000/09/xmldsig#" {
+					dsigDepth = depth + 1
+				} else if t.Name.Space != "" {
+					return fmt.Errorf("%w: foreign XML namespace %q on <%s> is not permitted in cXML", ErrMalformedXML, t.Name.Space, t.Name.Local)
+				}
 			}
 			depth++
 			if depth > MaxNestingDepth {
@@ -472,10 +503,16 @@ func checkStructureBounds(b []byte) error {
 			}
 			stack = append(stack, structFrame{local: t.Name.Local, space: t.Name.Space})
 		case xml.CharData:
+			if !rootSeen && len(bytes.TrimSpace(t)) > 0 {
+				return fmt.Errorf("%w: unexpected character data before <cXML>", ErrMalformedXML)
+			}
 			if rootClosed && len(bytes.TrimSpace(t)) > 0 {
 				return fmt.Errorf("%w: unexpected trailing character data after </cXML>", ErrMalformedXML)
 			}
 		case xml.EndElement:
+			if dsigDepth > 0 && depth == dsigDepth {
+				dsigDepth = 0
+			}
 			if len(stack) > 0 {
 				stack = stack[:len(stack)-1]
 			}
@@ -667,4 +704,46 @@ func isDecDigits(s string) bool {
 		}
 	}
 	return true
+}
+
+func parseCharRefCodePoint(s string, base int) (rune, error) {
+	// Skip leading zeros so valid padded references like &#x00000041; succeed.
+	i := 0
+	for i < len(s) && s[i] == '0' {
+		i++
+	}
+	if i == len(s) {
+		return 0, nil
+	}
+	digits := s[i:]
+	if len(digits) > 7 {
+		return 0, errors.New("code point out of range")
+	}
+	var val uint64
+	for j := 0; j < len(digits); j++ {
+		c := digits[j]
+		var d uint64
+		switch {
+		case c >= '0' && c <= '9':
+			d = uint64(c - '0')
+		case base == 16 && c >= 'a' && c <= 'f':
+			d = uint64(c-'a') + 10
+		case base == 16 && c >= 'A' && c <= 'F':
+			d = uint64(c-'A') + 10
+		default:
+			return 0, errors.New("invalid digit")
+		}
+		val = val*uint64(base) + d
+		if val > 0x10FFFF {
+			return 0, errors.New("code point out of range")
+		}
+	}
+	return rune(val), nil
+}
+
+func isValidXML10Rune(r rune) bool {
+	return r == 0x09 || r == 0x0A || r == 0x0D ||
+		(r >= 0x20 && r <= 0xD7FF) ||
+		(r >= 0xE000 && r <= 0xFFFD) ||
+		(r >= 0x10000 && r <= 0x10FFFF)
 }

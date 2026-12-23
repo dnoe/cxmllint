@@ -118,15 +118,16 @@ type Contact struct {
 
 // TaxDetail captures <TaxDetail> metadata with integer percentage_rate_e4 (e.g. 8.25% -> 82500).
 type TaxDetail struct {
-	Category         string `json:"category,omitempty"`
-	Purpose          string `json:"purpose,omitempty"`
-	PercentageRateE4 int64  `json:"percentage_rate_e4,omitempty"`
-	PercentageRate   string `json:"percentage_rate,omitempty"`
-	TaxableMinor     int64  `json:"taxable_minor,omitempty"`
-	TaxAmountMinor   int64  `json:"tax_amount_minor"`
-	TaxAmount        string `json:"tax_amount"`
-	Currency         string `json:"currency,omitempty"`
-	Description      string `json:"description,omitempty"`
+	Category          string `json:"category,omitempty"`
+	Purpose           string `json:"purpose,omitempty"`
+	PercentageRateE4  int64  `json:"percentage_rate_e4,omitempty"`
+	PercentageRate    string `json:"percentage_rate,omitempty"`
+	IsIncludedInPrice bool   `json:"is_included_in_price,omitempty"`
+	TaxableMinor      int64  `json:"taxable_minor,omitempty"`
+	TaxAmountMinor    int64  `json:"tax_amount_minor"`
+	TaxAmount         string `json:"tax_amount"`
+	Currency          string `json:"currency,omitempty"`
+	Description       string `json:"description,omitempty"`
 }
 
 // PunchOutSetup describes <PunchOutSetupRequest>.
@@ -379,6 +380,8 @@ type InvoiceItem struct {
 	LineSpecialHandlingMinor int64             `json:"line_special_handling_minor,omitempty"`
 	HasLineDiscount          bool              `json:"-"`
 	LineDiscountMinor        int64             `json:"line_discount_minor,omitempty"`
+	TotalChargesMinor        int64             `json:"total_charges_minor,omitempty"`
+	TotalAllowancesMinor     int64             `json:"total_allowances_minor,omitempty"`
 	HasGross                 bool              `json:"has_gross,omitempty"`
 	ReportedGrossMinor       int64             `json:"reported_gross_minor,omitempty"`
 	HasNet                   bool              `json:"has_net,omitempty"`
@@ -406,6 +409,8 @@ type InvoiceSummary struct {
 	HasDiscount           bool        `json:"-"`
 	DiscountMinor         int64       `json:"discount_minor,omitempty"`
 	Discount              string      `json:"discount,omitempty"`
+	TotalChargesMinor     int64       `json:"total_charges_minor,omitempty"`
+	TotalAllowancesMinor  int64       `json:"total_allowances_minor,omitempty"`
 	DepositMinor          int64       `json:"deposit_minor,omitempty"`
 	Deposit               string      `json:"deposit,omitempty"`
 	HasGross              bool        `json:"has_gross,omitempty"`
@@ -457,6 +462,7 @@ type Invoice struct {
 	Extrinsics                map[string]string `json:"extrinsics,omitempty"`
 	Items                     []InvoiceItem     `json:"items"`
 	Orders                    []InvoiceOrder    `json:"orders,omitempty"`
+	HeaderOrders              []InvoiceOrder    `json:"header_orders,omitempty"`
 	Summary                   InvoiceSummary    `json:"summary"`
 }
 

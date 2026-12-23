@@ -77,10 +77,10 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 		}
 		masked := maskElementText(stack, attrNameStack, sensitiveKindStack, trimmed, salt, &sum)
 		if masked == trimmed {
-			_ = xml.EscapeText(&out, []byte(text))
+			writeEscapedPreservingWS(&out, text)
 			return
 		}
-		_ = xml.EscapeText(&out, []byte(masked))
+		writeEscapedPreservingWS(&out, masked)
 	}
 
 	for {
@@ -119,11 +119,36 @@ func Redact(raw []byte, salt string) ([]byte, RedactSummary, error) {
 			for _, a := range t.Attr {
 				aname := formatAttrName(a.Name, nsStack)
 				aval := a.Value
-				if local == "Address" && a.Name.Local == "addressID" && aval != "" {
+				if (local == "Address" || local == "Contact") && a.Name.Local == "addressID" && aval != "" {
 					aval = "ADDR-" + shortHash(salt, aval)
+					sum.AddressesMasked++
 				} else if local == "PostalAddress" && a.Name.Local == "name" && aval != "" {
 					aval = "ADDR-" + shortHash(salt, aval)
 					sum.AddressesMasked++
+				} else if local == "PCard" && aval != "" {
+					switch a.Name.Local {
+					case "number", "expiration", "name", "postalCode":
+						aval = "PCARD-" + shortHash(salt, aval)
+						sum.SharedSecretsMasked++
+					}
+				} else if local == "PaymentToken" && aval != "" {
+					switch a.Name.Local {
+					case "number", "token", "expiration", "name", "postalCode", "value":
+						aval = "TOKEN-" + shortHash(salt, aval)
+						sum.SharedSecretsMasked++
+					}
+				} else if local == "IdReference" && a.Name.Local == "identifier" && aval != "" {
+					dom := ""
+					for _, other := range t.Attr {
+						if other.Name.Local == "domain" {
+							dom = other.Value
+							break
+						}
+					}
+					if isSensitiveIDRefDomain(dom) {
+						aval = "IDREF-" + shortHash(salt, aval)
+						sum.IdentitiesMasked++
+					}
 				}
 				out.WriteByte(' ')
 				out.WriteString(aname)
@@ -159,13 +184,12 @@ const xmlDSigNamespace = "http://www.w3.org/2000/09/xmldsig#"
 
 func classifySensitiveElement(name xml.Name, attrName string) string {
 	switch name.Local {
-	case "SharedSecret", "CredentialMac", "DigitalSignature":
+	case "SharedSecret", "CredentialMac", "DigitalSignature", "PCard", "PaymentToken":
 		return "secret"
 	case "SignatureValue", "X509Certificate", "X509SKI", "KeyValue",
+		"EncapsulatedX509Certificate", "RSAKeyValue", "ECKeyValue", "DSAKeyValue",
 		"Modulus", "Exponent", "P", "Q", "G", "Y", "PublicKey":
-		if name.Space == "" || name.Space == xmlDSigNamespace {
-			return "secret"
-		}
+		return "secret"
 	case "X509SubjectName", "X509IssuerName":
 		if name.Space == "" || name.Space == xmlDSigNamespace {
 			return "xmldsig_contact"
@@ -176,6 +200,33 @@ func classifySensitiveElement(name xml.Name, attrName string) string {
 		}
 	}
 	return ""
+}
+
+func isSensitiveIDRefDomain(raw string) bool {
+	dom := strings.ToLower(strings.TrimSpace(raw))
+	for _, kw := range []string{
+		"iban", "bankaccount", "abarouting", "routing", "swift", "bic", "vat", "tax", "ein", "ssn", "tin", "pcard",
+	} {
+		if strings.Contains(dom, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func writeEscapedPreservingWS(out *bytes.Buffer, s string) {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '<':
+			out.WriteString("&lt;")
+		case '>':
+			out.WriteString("&gt;")
+		case '&':
+			out.WriteString("&amp;")
+		default:
+			out.WriteByte(s[i])
+		}
+	}
 }
 
 func isSensitiveExtrinsicName(raw string) bool {
@@ -197,6 +248,9 @@ func maskElementText(stack, attrs, sensitiveKinds []string, val, salt string, su
 		switch sensitiveKinds[i] {
 		case "secret":
 			sum.SharedSecretsMasked++
+			if len(stack) > 0 && stack[len(stack)-1] == "CredentialMac" {
+				return "UkVEQUNURUQ="
+			}
 			return "REDACTED-SECRET"
 		case "xmldsig_contact":
 			sum.ContactsMasked++
@@ -257,6 +311,9 @@ func maskElementText(stack, attrs, sensitiveKinds []string, val, salt string, su
 	case "City":
 		sum.AddressesMasked++
 		return "Redacted City"
+	case "Municipality":
+		sum.AddressesMasked++
+		return "Redacted Municipality"
 	case "State":
 		sum.AddressesMasked++
 		return "XX"
@@ -284,10 +341,51 @@ func sanitizeReturnURL(raw string, sum *RedactSummary) string {
 	if u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		sum.CookiesMasked++
 	}
+	if u.Path != "" && u.Path != "/" {
+		segs := strings.Split(u.Path, "/")
+		changed := false
+		for i, seg := range segs {
+			if isLikelySessionPathSegment(seg) {
+				segs[i] = "REDACTED"
+				changed = true
+			}
+		}
+		if changed {
+			u.Path = strings.Join(segs, "/")
+			sum.CookiesMasked++
+		}
+	}
 	u.User = nil
 	u.RawQuery = ""
 	u.Fragment = ""
 	return u.String()
+}
+
+func isLikelySessionPathSegment(seg string) bool {
+	s := strings.TrimSpace(seg)
+	if len(s) < 8 {
+		return false
+	}
+	low := strings.ToLower(s)
+	if strings.HasPrefix(low, "sess_") || strings.HasPrefix(low, "sid_") || strings.HasPrefix(low, "tok_") || strings.HasPrefix(low, "token_") {
+		return true
+	}
+	if len(s) >= 16 {
+		hasDigit := false
+		hasAlpha := false
+		for i := 0; i < len(s); i++ {
+			c := s[i]
+			if c >= '0' && c <= '9' {
+				hasDigit = true
+			} else if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+				hasAlpha = true
+			}
+		}
+		if hasDigit && hasAlpha {
+			return true
+		}
+	}
+	return false
 }
 
 type nsBinding struct {

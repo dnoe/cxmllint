@@ -719,17 +719,43 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 	}
 
 	if inv.IsHeaderLevel && len(inv.Items) == 0 {
-		buf.WriteString("      <InvoiceDetailHeaderOrder>\n")
-		writeInvoiceDetailOrderInfo(buf, "        ", inv.OrderID, inv.OrderDate, inv.OrderPayloadRef, inv.AgreementID, inv.InvoiceID)
-		hdrSub := sum.ReportedSubtotalMinor
-		if hdrSub == 0 {
-			hdrSub = sum.ComputedSubtotalMinor
+		headerOrders := inv.HeaderOrders
+		if len(headerOrders) == 0 {
+			hdrSub := sum.ReportedSubtotalMinor
+			if hdrSub == 0 {
+				hdrSub = sum.ComputedSubtotalMinor
+			}
+			headerOrders = []InvoiceOrder{{
+				OrderID:         inv.OrderID,
+				OrderDate:       inv.OrderDate,
+				OrderPayloadRef: inv.OrderPayloadRef,
+				AgreementID:     inv.AgreementID,
+				Items:           []InvoiceItem{{ReportedSubtotalMinor: hdrSub}},
+			}}
 		}
-		buf.WriteString(`        <InvoiceDetailOrderSummary invoiceLineNumber="1">` + "\n")
-		buf.WriteString(fmt.Sprintf(`          <SubtotalAmount><Money currency="%s">%s</Money></SubtotalAmount>`+"\n",
-			xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(hdrSub, cur))))
-		buf.WriteString("        </InvoiceDetailOrderSummary>\n")
-		buf.WriteString("      </InvoiceDetailHeaderOrder>\n")
+		for idx, hOrd := range headerOrders {
+			buf.WriteString("      <InvoiceDetailHeaderOrder>\n")
+			ordAgree := hOrd.AgreementID
+			if ordAgree == "" {
+				ordAgree = inv.AgreementID
+			}
+			writeInvoiceDetailOrderInfo(buf, "        ", hOrd.OrderID, hOrd.OrderDate, hOrd.OrderPayloadRef, ordAgree, inv.InvoiceID)
+			hdrSub := int64(0)
+			for _, it := range hOrd.Items {
+				hdrSub += it.ReportedSubtotalMinor
+			}
+			if hdrSub == 0 && len(headerOrders) == 1 {
+				hdrSub = sum.ReportedSubtotalMinor
+				if hdrSub == 0 {
+					hdrSub = sum.ComputedSubtotalMinor
+				}
+			}
+			buf.WriteString(fmt.Sprintf(`        <InvoiceDetailOrderSummary invoiceLineNumber="%d">`+"\n", idx+1))
+			buf.WriteString(fmt.Sprintf(`          <SubtotalAmount><Money currency="%s">%s</Money></SubtotalAmount>`+"\n",
+				xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(hdrSub, cur))))
+			buf.WriteString("        </InvoiceDetailOrderSummary>\n")
+			buf.WriteString("      </InvoiceDetailHeaderOrder>\n")
+		}
 	} else {
 		orders := inv.Orders
 		if len(orders) == 0 {
@@ -789,23 +815,6 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 					if it.HasTax || it.TaxMinor != 0 || len(it.TaxDetails) > 0 {
 						writeTaxDesc(buf, "          ", itCur, it.TaxMinor, it.TaxDetails, lang, "")
 					}
-					if it.LineSpecialHandlingMinor != 0 {
-						buf.WriteString("          <InvoiceDetailLineSpecialHandling>\n")
-						buf.WriteString(fmt.Sprintf(`            <Description xml:lang="%s">Special Handling</Description>`+"\n", xmlEscapeAttr(lang)))
-						buf.WriteString(fmt.Sprintf(`            <Money currency="%s">%s</Money>`+"\n",
-							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.LineSpecialHandlingMinor, itCur))))
-						buf.WriteString("          </InvoiceDetailLineSpecialHandling>\n")
-					}
-					if it.LineShippingMinor != 0 {
-						buf.WriteString("          <InvoiceDetailLineShipping>\n")
-						buf.WriteString("            <InvoiceDetailShipping>\n")
-						buf.WriteString(fmt.Sprintf(`              <Contact role="shipFrom"><Name xml:lang="%s">Ship From</Name></Contact>`+"\n", xmlEscapeAttr(lang)))
-						buf.WriteString(fmt.Sprintf(`              <Contact role="shipTo"><Name xml:lang="%s">Ship To</Name></Contact>`+"\n", xmlEscapeAttr(lang)))
-						buf.WriteString("            </InvoiceDetailShipping>\n")
-						buf.WriteString(fmt.Sprintf(`            <Money currency="%s">%s</Money>`+"\n",
-							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.LineShippingMinor, itCur))))
-						buf.WriteString("          </InvoiceDetailLineShipping>\n")
-					}
 					if it.HasGross {
 						buf.WriteString(fmt.Sprintf(`          <GrossAmount><Money currency="%s">%s</Money></GrossAmount>`+"\n",
 							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.ReportedGrossMinor, itCur))))
@@ -814,9 +823,13 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 						buf.WriteString(fmt.Sprintf(`          <InvoiceDetailDiscount><Money currency="%s">%s</Money></InvoiceDetailDiscount>`+"\n",
 							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.LineDiscountMinor, itCur))))
 					}
-					if it.HasNet {
-						buf.WriteString(fmt.Sprintf(`          <NetAmount><Money currency="%s">%s</Money></NetAmount>`+"\n",
-							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.ReportedNetMinor, itCur))))
+					if it.TotalChargesMinor != 0 {
+						buf.WriteString(fmt.Sprintf(`          <TotalCharges><Money currency="%s">%s</Money></TotalCharges>`+"\n",
+							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.TotalChargesMinor, itCur))))
+					}
+					if it.TotalAllowancesMinor != 0 {
+						buf.WriteString(fmt.Sprintf(`          <TotalAllowances><Money currency="%s">%s</Money></TotalAllowances>`+"\n",
+							xmlEscapeAttr(itCur), xmlEscapeText(FormatMinor(it.TotalAllowancesMinor, itCur))))
 					}
 					writeExtrinsics(buf, "          ", it.Extrinsics)
 					buf.WriteString("        </InvoiceDetailServiceItem>\n")
@@ -829,7 +842,7 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 					itemAttrs += fmt.Sprintf(` itemType="%s"`, xmlEscapeAttr(it.ItemType))
 				}
 				if it.ParentLineNumber > 0 {
-					itemAttrs += fmt.Sprintf(` parentLineNumber="%d"`, it.ParentLineNumber)
+					itemAttrs += fmt.Sprintf(` parentInvoiceLineNumber="%d"`, it.ParentLineNumber)
 				}
 				buf.WriteString("        <InvoiceDetailItem " + itemAttrs + ">\n")
 				buf.WriteString(fmt.Sprintf("          <UnitOfMeasure>%s</UnitOfMeasure>\n", xmlEscapeText(it.UnitOfMeasure)))
@@ -900,6 +913,14 @@ func writeInvoiceDetailRequest(buf *bytes.Buffer, inv *Invoice, lang string) {
 		buf.WriteString(fmt.Sprintf(`        <InvoiceDetailDiscount><Money currency="%s">%s</Money></InvoiceDetailDiscount>`+"\n",
 			xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(sum.DiscountMinor, cur))))
 	}
+	if sum.TotalChargesMinor != 0 {
+		buf.WriteString(fmt.Sprintf(`        <TotalCharges><Money currency="%s">%s</Money></TotalCharges>`+"\n",
+			xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(sum.TotalChargesMinor, cur))))
+	}
+	if sum.TotalAllowancesMinor != 0 {
+		buf.WriteString(fmt.Sprintf(`        <TotalAllowances><Money currency="%s">%s</Money></TotalAllowances>`+"\n",
+			xmlEscapeAttr(cur), xmlEscapeText(FormatMinor(sum.TotalAllowancesMinor, cur))))
+	}
 	netOut := sum.ComputedNetMinor
 	if sum.HasNet {
 		netOut = sum.ReportedNetMinor
@@ -967,6 +988,9 @@ func writeTaxDesc(buf *bytes.Buffer, indent, currency string, taxMinor int64, de
 		}
 		if td.PercentageRateE4 != 0 {
 			attrs += fmt.Sprintf(` percentageRate="%s"`, xmlEscapeAttr(trimPriceMin2(FormatE4(td.PercentageRateE4))))
+		}
+		if td.IsIncludedInPrice {
+			attrs += ` isIncludedInPrice="yes"`
 		}
 		buf.WriteString(indent + "  <TaxDetail" + attrs + ">\n")
 		if td.TaxableMinor != 0 {
@@ -1089,7 +1113,11 @@ func writePhone(buf *bytes.Buffer, indent, phone string) {
 		iso = "US"
 	}
 	buf.WriteString(indent + "<Phone><TelephoneNumber>\n")
-	buf.WriteString(fmt.Sprintf(`%s  <CountryCode isoCountryCode="%s">%s</CountryCode>`+"\n", indent, xmlEscapeAttr(iso), xmlEscapeText(cc)))
+	if iso != "" {
+		buf.WriteString(fmt.Sprintf(`%s  <CountryCode isoCountryCode="%s">%s</CountryCode>`+"\n", indent, xmlEscapeAttr(iso), xmlEscapeText(cc)))
+	} else {
+		buf.WriteString(fmt.Sprintf(`%s  <CountryCode isoCountryCode="US">%s</CountryCode>`+"\n", indent, xmlEscapeText(cc)))
+	}
 	buf.WriteString(fmt.Sprintf("%s  <AreaOrCityCode>%s</AreaOrCityCode>\n", indent, xmlEscapeText(area)))
 	buf.WriteString(fmt.Sprintf("%s  <Number>%s</Number>\n", indent, xmlEscapeText(num)))
 	buf.WriteString(indent + "</TelephoneNumber></Phone>\n")
@@ -1103,11 +1131,16 @@ func writePostalAddress(buf *bytes.Buffer, indent string, a *Address, lang strin
 	for _, d := range a.DeliverTo {
 		buf.WriteString(fmt.Sprintf("%s  <DeliverTo>%s</DeliverTo>\n", indent, xmlEscapeText(d)))
 	}
+	if len(a.Street) == 0 && (a.City != "" || a.Country != "") {
+		buf.WriteString(fmt.Sprintf("%s  <Street>N/A</Street>\n", indent))
+	}
 	for _, st := range a.Street {
 		buf.WriteString(fmt.Sprintf("%s  <Street>%s</Street>\n", indent, xmlEscapeText(st)))
 	}
 	if a.City != "" {
 		buf.WriteString(fmt.Sprintf("%s  <City>%s</City>\n", indent, xmlEscapeText(a.City)))
+	} else {
+		buf.WriteString(fmt.Sprintf("%s  <City>N/A</City>\n", indent))
 	}
 	if a.State != "" {
 		buf.WriteString(fmt.Sprintf("%s  <State>%s</State>\n", indent, xmlEscapeText(a.State)))
@@ -1121,8 +1154,10 @@ func writePostalAddress(buf *bytes.Buffer, indent string, a *Address, lang strin
 			buf.WriteString(fmt.Sprintf(`%s  <Country isoCountryCode="%s">%s</Country>`+"\n",
 				indent, xmlEscapeAttr(c), xmlEscapeText(c)))
 		} else {
-			buf.WriteString(fmt.Sprintf("%s  <Country>%s</Country>\n", indent, xmlEscapeText(c)))
+			buf.WriteString(fmt.Sprintf(`%s  <Country isoCountryCode="US">%s</Country>`+"\n", indent, xmlEscapeText(c)))
 		}
+	} else {
+		buf.WriteString(fmt.Sprintf(`%s  <Country isoCountryCode="US">US</Country>`+"\n", indent))
 	}
 	buf.WriteString(indent + "</PostalAddress>\n")
 }

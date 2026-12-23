@@ -1,6 +1,7 @@
 package cxml
 
 import (
+	"encoding/base64"
 	"fmt"
 	"slices"
 	"strings"
@@ -79,6 +80,11 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 			Field:    "cXML.signatureVersion",
 			Message:  fmt.Sprintf("cXML declares signatureVersion=%q without a <ds:Signature> element.", doc.SignatureVersion),
 		})
+	}
+	for _, cred := range doc.Header.SenderCredentials {
+		if mac := cred.CredentialMac; mac != nil {
+			diags = append(diags, validateCredentialMacStruct(mac)...)
+		}
 	}
 	if dtdFile := strings.TrimSpace(doc.DTDFile); dtdFile != "" && doc.DocType != "" && doc.DocType != DocUnsupported && !DTDSupportsDocType(dtdFile, doc.DocType) {
 		diags = append(diags, Diagnostic{
@@ -481,12 +487,28 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 						})
 					}
 				}
-				expectedGross, gErr := AddInt64Checked(it.ReportedSubtotalMinor, it.TaxMinor)
+				expectedGross, gErr := AddInt64Checked(it.ReportedSubtotalMinor, it.LineShippingMinor)
 				if gErr == nil {
-					expectedGross, gErr = AddInt64Checked(expectedGross, it.LineShippingMinor)
+					taxForGross := it.TaxMinor
+					if len(it.TaxDetails) > 0 {
+						allIncl := true
+						for _, td := range it.TaxDetails {
+							if !td.IsIncludedInPrice {
+								allIncl = false
+								break
+							}
+						}
+						if allIncl {
+							taxForGross = 0
+						}
+					}
+					expectedGross, gErr = AddInt64Checked(expectedGross, taxForGross)
 				}
 				if gErr == nil {
 					expectedGross, gErr = AddInt64Checked(expectedGross, it.LineSpecialHandlingMinor)
+				}
+				if gErr == nil {
+					expectedGross, gErr = AddInt64Checked(expectedGross, it.TotalChargesMinor)
 				}
 				if it.HasGross {
 					if gErr != nil {
@@ -518,6 +540,9 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					nErr := gErr
 					if nErr == nil {
 						expectedNet, nErr = SubInt64Checked(expectedGross, it.LineDiscountMinor)
+					}
+					if nErr == nil {
+						expectedNet, nErr = SubInt64Checked(expectedNet, it.TotalAllowancesMinor)
 					}
 					if nErr != nil {
 						hasOverflow = true
@@ -658,10 +683,32 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 					})
 				}
 			}
+			if strings.EqualFold(inv.Purpose, "lineLevelCreditMemo") && sum.HasDue && sum.ReportedDueMinor > 0 {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_CREDIT_MEMO_POSITIVE_DUE",
+					Field:    "InvoiceDetailSummary.DueAmount",
+					Message: fmt.Sprintf(
+						"Line-level credit memo %q has positive DueAmount %s; credit memo totals must be negative or zero.",
+						inv.InvoiceID, FormatMinor(sum.ReportedDueMinor, sum.Currency),
+					),
+				})
+			}
+			if strings.EqualFold(inv.Purpose, "debitMemo") && sum.ComputedSubtotalMinor < 0 && !(isDelete && len(inv.Items) == 0) {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_DEBIT_MEMO_NEGATIVE_SUBTOTAL",
+					Field:    "InvoiceDetailSummary.SubtotalAmount",
+					Message: fmt.Sprintf(
+						"Debit memo invoice %q has negative computed subtotal %s; debit memo totals must be non-negative.",
+						inv.InvoiceID, FormatMinor(sum.ComputedSubtotalMinor, sum.Currency),
+					),
+				})
+			}
 			if hasOverflow {
 				reconciled = false
 			}
-			if !((inv.IsHeaderLevel || isDelete) && len(inv.Items) == 0) && sum.ReportedSubtotalMinor != sum.ComputedSubtotalMinor {
+			if !((inv.IsHeaderLevel && len(inv.HeaderOrders) == 0 || isDelete) && len(inv.Items) == 0) && sum.ReportedSubtotalMinor != sum.ComputedSubtotalMinor {
 				reconciled = false
 				diags = append(diags, Diagnostic{
 					Severity: "error",
@@ -747,4 +794,64 @@ func DTDSupportsDocType(dtdFile string, dt DocType) bool {
 	default:
 		return false
 	}
+}
+
+func validateCredentialMacStruct(mac *CredentialMac) []Diagnostic {
+	var diags []Diagnostic
+	if mac == nil {
+		return nil
+	}
+	if _, _, err := macAlgorithmSpec(mac.Algorithm); err != nil {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_INVALID_CREDENTIAL_MAC",
+			Field:    "Header.Sender.Credential.CredentialMac.algorithm",
+			Message:  fmt.Sprintf("Invalid CredentialMac algorithm: %v", err),
+		})
+	}
+	var created, expires time.Time
+	var cErr, eErr error
+	created, cErr = parseCredentialMacTime(mac.CreationDate)
+	if cErr != nil {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_INVALID_CREDENTIAL_MAC",
+			Field:    "Header.Sender.Credential.CredentialMac.creationDate",
+			Message:  fmt.Sprintf("Invalid CredentialMac creationDate: %v", cErr),
+		})
+	}
+	expires, eErr = parseCredentialMacTime(mac.ExpirationDate)
+	if eErr != nil {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_INVALID_CREDENTIAL_MAC",
+			Field:    "Header.Sender.Credential.CredentialMac.expirationDate",
+			Message:  fmt.Sprintf("Invalid CredentialMac expirationDate: %v", eErr),
+		})
+	}
+	if cErr == nil && eErr == nil && !expires.After(created) {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_INVALID_CREDENTIAL_MAC",
+			Field:    "Header.Sender.Credential.CredentialMac.expirationDate",
+			Message:  "CredentialMac expirationDate must be after creationDate.",
+		})
+	}
+	val := strings.TrimSpace(mac.Value)
+	if val == "" {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_INVALID_CREDENTIAL_MAC",
+			Field:    "Header.Sender.Credential.CredentialMac",
+			Message:  "CredentialMac value must be non-empty base64.",
+		})
+	} else if _, err := base64.StdEncoding.DecodeString(val); err != nil {
+		diags = append(diags, Diagnostic{
+			Severity: "error",
+			Code:     "ERR_INVALID_CREDENTIAL_MAC",
+			Field:    "Header.Sender.Credential.CredentialMac",
+			Message:  "CredentialMac value is not valid base64.",
+		})
+	}
+	return diags
 }

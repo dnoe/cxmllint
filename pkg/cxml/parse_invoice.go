@@ -26,11 +26,26 @@ func parseDiscountAmountOrPct(disc *xmlInvoiceDiscount, subtotalMinor int64, cur
 	if disc == nil {
 		return 0
 	}
-	if strings.TrimSpace(disc.Money.Amount) != "" {
+	hasMoney := strings.TrimSpace(disc.Money.Amount) != ""
+	rawPct := strings.TrimSpace(disc.PercentageRate)
+	if hasMoney {
 		v, _ := parseMoneyCurrencyChecked(disc.Money, currency, line, fieldPrefix, diags)
+		if rawPct != "" && subtotalMinor != 0 {
+			if pctE4, err := ParseDecimalE4(rawPct); err == nil {
+				if expected, aErr := ComputePercentDiscountMinorChecked(subtotalMinor, pctE4, rounding); aErr == nil && expected != v {
+					*diags = append(*diags, Diagnostic{
+						Severity: "warning",
+						Code:     "WARN_DISCOUNT_PCT_MISMATCH",
+						Line:     line,
+						Field:    fieldPrefix + ".percentageRate",
+						Message:  fmt.Sprintf("Discount Money %s differs from %s%% of subtotal (%s).", FormatMinor(v, currency), rawPct, FormatMinor(expected, currency)),
+					})
+				}
+			}
+		}
 		return v
 	}
-	if rawPct := strings.TrimSpace(disc.PercentageRate); rawPct != "" {
+	if rawPct != "" {
 		pctE4, err := ParseDecimalE4(rawPct)
 		if err != nil {
 			*diags = append(*diags, Diagnostic{
@@ -79,29 +94,62 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 	}
 
 	invalidQty := false
-	qtyE4, err := ParseDecimalE4(it.Quantity)
-	if err != nil {
-		invalidQty = true
-		*diags = append(*diags, Diagnostic{
-			Severity: "error",
-			Code:     "ERR_INVALID_DECIMAL",
-			Line:     ln,
-			Field:    "InvoiceDetailItem.quantity",
-			Message:  fmt.Sprintf("Invalid InvoiceDetailItem quantity %q: %v", it.Quantity, err),
-		})
-	}
-	priceE4, priceE8, priceDisp, priceScale, err := ParseUnitPriceFlexible(it.UnitPrice.Money.Amount)
-	if err != nil {
-		*diags = append(*diags, Diagnostic{
-			Severity: "error",
-			Code:     "ERR_INVALID_DECIMAL",
-			Line:     ln,
-			Field:    "InvoiceDetailItem.UnitPrice.Money",
-			Message:  fmt.Sprintf("Invalid UnitPrice %q: %v", it.UnitPrice.Money.Amount, err),
-		})
+	isLumpSumService := isService && strings.TrimSpace(it.Quantity) == "" && strings.TrimSpace(it.UnitPrice.Money.Amount) == "" && it.UnitRate == nil
+	var qtyE4 int64
+	var priceE4, priceE8 int64
+	var priceDisp string
+	var priceScale int
+	var err error
+	if isLumpSumService {
+		qtyE4 = 10000
+		priceDisp = "0.00"
+		priceScale = 4
+	} else {
+		if isService && strings.TrimSpace(it.Quantity) == "" {
+			qtyE4 = 10000
+		} else {
+			qtyE4, err = ParseDecimalE4(it.Quantity)
+			if err != nil {
+				invalidQty = true
+				*diags = append(*diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_INVALID_DECIMAL",
+					Line:     ln,
+					Field:    "InvoiceDetailItem.quantity",
+					Message:  fmt.Sprintf("Invalid InvoiceDetailItem quantity %q: %v", it.Quantity, err),
+				})
+			}
+		}
+		rawPrice := it.UnitPrice.Money.Amount
+		rawPriceCur := it.UnitPrice.Money.Currency
+		if strings.TrimSpace(rawPrice) == "" && it.UnitRate != nil {
+			rawPrice = it.UnitRate.Money.Amount
+			if rawPriceCur == "" {
+				rawPriceCur = it.UnitRate.Money.Currency
+			}
+		}
+		if strings.TrimSpace(rawPrice) == "" && isService {
+			priceDisp = "0.00"
+			priceScale = 4
+		} else {
+			priceE4, priceE8, priceDisp, priceScale, err = ParseUnitPriceFlexible(rawPrice)
+			if err != nil {
+				*diags = append(*diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_INVALID_DECIMAL",
+					Line:     ln,
+					Field:    "InvoiceDetailItem.UnitPrice.Money",
+					Message:  fmt.Sprintf("Invalid UnitPrice %q: %v", rawPrice, err),
+				})
+			}
+		}
+		_ = rawPriceCur
 	}
 
 	itemCur := strings.ToUpper(strings.TrimSpace(it.UnitPrice.Money.Currency))
+	if itemCur == "" && it.UnitRate != nil {
+		itemCur = strings.ToUpper(strings.TrimSpace(it.UnitRate.Money.Currency))
+	}
 	if itemCur == "" {
 		itemCur = strings.ToUpper(strings.TrimSpace(it.SubtotalAmount.Money.Currency))
 	}
@@ -114,17 +162,25 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 	if priceScale == 8 {
 		priceVal = priceE8
 	}
-	compSub, mErr := MultiplyQtyPriceWithBasisMinorChecked(qtyE4, priceVal, priceScale, basisQtyE4, convFactorE4, itemScale, opts.Rounding)
-	if mErr != nil {
-		*diags = append(*diags, Diagnostic{
-			Severity: "error",
-			Code:     "ERR_AMOUNT_OVERFLOW",
-			Line:     ln,
-			Field:    "InvoiceDetailItem",
-			Message:  fmt.Sprintf("Invoice line %d amount overflows int64: %v", ln, mErr),
-		})
-	}
+	var compSub int64
 	hasRepSub := strings.TrimSpace(it.SubtotalAmount.Money.Amount) != ""
+	if isLumpSumService && hasRepSub {
+		compSub, _ = parseMoneyCurrencyChecked(it.SubtotalAmount.Money, itemCur, ln, "InvoiceDetailServiceItem.SubtotalAmount", diags)
+	} else if isService && strings.TrimSpace(it.UnitPrice.Money.Amount) == "" && it.UnitRate == nil && hasRepSub {
+		compSub, _ = parseMoneyCurrencyChecked(it.SubtotalAmount.Money, itemCur, ln, "InvoiceDetailServiceItem.SubtotalAmount", diags)
+	} else {
+		var mErr error
+		compSub, mErr = MultiplyQtyPriceWithBasisMinorChecked(qtyE4, priceVal, priceScale, basisQtyE4, convFactorE4, itemScale, opts.Rounding)
+		if mErr != nil {
+			*diags = append(*diags, Diagnostic{
+				Severity: "error",
+				Code:     "ERR_AMOUNT_OVERFLOW",
+				Line:     ln,
+				Field:    "InvoiceDetailItem",
+				Message:  fmt.Sprintf("Invoice line %d amount overflows int64: %v", ln, mErr),
+			})
+		}
+	}
 	repSub := compSub
 	if hasRepSub {
 		repSub, _ = parseMoneyCurrencyChecked(it.SubtotalAmount.Money, itemCur, ln, "InvoiceDetailItem.SubtotalAmount", diags)
@@ -153,6 +209,13 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 	}
 	hasLineDisc := it.Discount != nil
 	lineDiscMin := parseDiscountAmountOrPct(it.Discount, repSub, itemCur, ln, "InvoiceDetailItem.InvoiceDetailDiscount", opts.Rounding, diags)
+	var lineChargesMin, lineAllowMin int64
+	if it.TotalCharges != nil {
+		lineChargesMin, _ = parseMoneyCurrencyChecked(it.TotalCharges.Money, itemCur, ln, "InvoiceDetailItem.TotalCharges", diags)
+	}
+	if it.TotalAllowances != nil {
+		lineAllowMin, _ = parseMoneyCurrencyChecked(it.TotalAllowances.Money, itemCur, ln, "InvoiceDetailItem.TotalAllowances", diags)
+	}
 
 	var repGrossMin int64
 	hasGross := strings.TrimSpace(it.GrossAmount.Money.Amount) != ""
@@ -166,7 +229,11 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 	}
 
 	parentLN := 0
-	if parsedParent, pErr := strconv.Atoi(strings.TrimSpace(it.ParentLineNumber)); pErr == nil && parsedParent > 0 {
+	parentRaw := strings.TrimSpace(it.ParentInvoiceLineNumber)
+	if parentRaw == "" {
+		parentRaw = strings.TrimSpace(it.ParentLineNumber)
+	}
+	if parsedParent, pErr := strconv.Atoi(parentRaw); pErr == nil && parsedParent > 0 {
 		parentLN = parsedParent
 	}
 
@@ -213,6 +280,8 @@ func mapInvoiceLineItem(it xmlInvoiceDetailItem, fallbackLN int, ordID, headerCu
 		LineSpecialHandlingMinor: lineHandMin,
 		HasLineDiscount:          hasLineDisc,
 		LineDiscountMinor:        lineDiscMin,
+		TotalChargesMinor:        lineChargesMin,
+		TotalAllowancesMinor:     lineAllowMin,
 		HasGross:                 hasGross,
 		ReportedGrossMinor:       repGrossMin,
 		HasNet:                   hasNet,
@@ -358,6 +427,8 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 	if len(parsedOrders) > 1 {
 		out.Orders = parsedOrders
 	}
+	var headerOrdersSub int64
+	hasHeaderOrderSub := false
 	for _, hOrd := range inv.HeaderOrders {
 		ordID, ordDate, ordPayloadRef, agreeID := extractInvoiceOrderRef(hOrd.OrderInfo)
 		if out.OrderID == "" && ordID != "" {
@@ -368,6 +439,27 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		if out.AgreementID == "" && agreeID != "" {
 			out.AgreementID = agreeID
 		}
+		var ordSub int64
+		var hItems []InvoiceItem
+		if hOrd.OrderSummary != nil && strings.TrimSpace(hOrd.OrderSummary.SubtotalAmount.Money.Amount) != "" {
+			hasHeaderOrderSub = true
+			ordSub, _ = parseMoneyCurrencyChecked(hOrd.OrderSummary.SubtotalAmount.Money, currency, 0, "InvoiceDetailHeaderOrder.InvoiceDetailOrderSummary.SubtotalAmount", &diags)
+			headerOrdersSub, _ = AddInt64Checked(headerOrdersSub, ordSub)
+			hItems = []InvoiceItem{{
+				InvoiceLineNumber:     1,
+				Currency:              currency,
+				ReportedSubtotalMinor: ordSub,
+				ComputedSubtotalMinor: ordSub,
+				Subtotal:              FormatMinor(ordSub, currency),
+			}}
+		}
+		out.HeaderOrders = append(out.HeaderOrders, InvoiceOrder{
+			OrderID:         ordID,
+			OrderDate:       ordDate,
+			OrderPayloadRef: ordPayloadRef,
+			AgreementID:     agreeID,
+			Items:           hItems,
+		})
 	}
 
 	childNonZeroByParent := make(map[int]bool)
@@ -410,7 +502,11 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 	isDelete := strings.EqualFold(operation, "delete")
 	if (len(inv.HeaderOrders) > 0 || strings.EqualFold(strings.TrimSpace(hdr.HeaderIndicator.IsHeaderInvoice), "yes")) && len(out.Items) == 0 {
 		out.IsHeaderLevel = true
-		computedSub = repSumSub
+		if hasHeaderOrderSub {
+			computedSub = headerOrdersSub
+		} else {
+			computedSub = repSumSub
+		}
 	} else if isDelete && len(out.Items) == 0 {
 		computedSub = repSumSub
 	}
@@ -478,17 +574,44 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 	if out.IsDiscountInLine && !hasSumDisc {
 		effDiscMin = lineDiscSum
 	}
+	var sumChargesMin, sumAllowMin int64
+	if sum.TotalCharges != nil {
+		sumChargesMin, _ = parseMoneyCurrencyChecked(sum.TotalCharges.Money, currency, 0, "InvoiceDetailSummary.TotalCharges", &diags)
+	}
+	if sum.TotalAllowances != nil {
+		sumAllowMin, _ = parseMoneyCurrencyChecked(sum.TotalAllowances.Money, currency, 0, "InvoiceDetailSummary.TotalAllowances", &diags)
+	}
+	// If all TaxDetail entries are marked isIncludedInPrice="yes", tax is already inside SubtotalAmount.
+	effTaxForTotal := effTaxMin
+	if len(sumTaxDetails) > 0 {
+		allIncluded := true
+		for _, td := range sumTaxDetails {
+			if !td.IsIncludedInPrice {
+				allIncluded = false
+				break
+			}
+		}
+		if allIncluded {
+			effTaxForTotal = 0
+		}
+	}
 
-	compGross, ovfErr := AddInt64Checked(computedSub, effTaxMin)
+	compGross, ovfErr := AddInt64Checked(computedSub, effTaxForTotal)
 	if ovfErr == nil {
 		compGross, ovfErr = AddInt64Checked(compGross, effShipMin)
 	}
 	if ovfErr == nil {
 		compGross, ovfErr = AddInt64Checked(compGross, effHandMin)
 	}
+	if ovfErr == nil {
+		compGross, ovfErr = AddInt64Checked(compGross, sumChargesMin)
+	}
 	var compNet, compDue int64
 	if ovfErr == nil {
 		compNet, ovfErr = SubInt64Checked(compGross, effDiscMin)
+	}
+	if ovfErr == nil {
+		compNet, ovfErr = SubInt64Checked(compNet, sumAllowMin)
 	}
 	if ovfErr == nil {
 		compDue, ovfErr = SubInt64Checked(compNet, depMin)
@@ -521,6 +644,8 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		HasDiscount:           hasSumDisc,
 		DiscountMinor:         discMin,
 		Discount:              FormatMinor(discMin, currency),
+		TotalChargesMinor:     sumChargesMin,
+		TotalAllowancesMinor:  sumAllowMin,
 		DepositMinor:          depMin,
 		Deposit:               FormatMinor(depMin, currency),
 		HasGross:              hasGross,
@@ -577,15 +702,16 @@ func mapTaxDetails(list []xmlTaxDetail, currency string, diags *[]Diagnostic, li
 			}
 		}
 		out = append(out, TaxDetail{
-			Category:         strings.TrimSpace(td.Category),
-			Purpose:          strings.TrimSpace(td.Purpose),
-			PercentageRateE4: rateE4,
-			PercentageRate:   rateStr,
-			TaxableMinor:     taxable,
-			TaxAmountMinor:   taxAmt,
-			TaxAmount:        FormatMinor(taxAmt, cur),
-			Currency:         cur,
-			Description:      strings.TrimSpace(td.Description.Text),
+			Category:          strings.TrimSpace(td.Category),
+			Purpose:           strings.TrimSpace(td.Purpose),
+			PercentageRateE4:  rateE4,
+			PercentageRate:    rateStr,
+			IsIncludedInPrice: strings.EqualFold(strings.TrimSpace(td.IsIncludedInPrice), "yes"),
+			TaxableMinor:      taxable,
+			TaxAmountMinor:    taxAmt,
+			TaxAmount:         FormatMinor(taxAmt, cur),
+			Currency:          cur,
+			Description:       strings.TrimSpace(td.Description.Text),
 		})
 	}
 	return out

@@ -342,14 +342,16 @@ type xmlPriceBasisQuantity struct {
 }
 
 type xmlInvoiceDetailItem struct {
-	InvoiceLineNumber string                 `xml:"invoiceLineNumber,attr"`
-	Quantity          string                 `xml:"quantity,attr"`
-	ItemType          string                 `xml:"itemType,attr"`
-	ParentLineNumber  string                 `xml:"parentLineNumber,attr"`
-	UnitOfMeasure     string                 `xml:"UnitOfMeasure"`
-	UnitPrice         xmlTotal               `xml:"UnitPrice"`
-	PriceBasisQty     *xmlPriceBasisQuantity `xml:"PriceBasisQuantity"`
-	ItemRef           struct {
+	InvoiceLineNumber       string                 `xml:"invoiceLineNumber,attr"`
+	Quantity                string                 `xml:"quantity,attr"`
+	ItemType                string                 `xml:"itemType,attr"`
+	ParentInvoiceLineNumber string                 `xml:"parentInvoiceLineNumber,attr"`
+	ParentLineNumber        string                 `xml:"parentLineNumber,attr"`
+	UnitOfMeasure           string                 `xml:"UnitOfMeasure"`
+	UnitPrice               xmlTotal               `xml:"UnitPrice"`
+	UnitRate                *xmlUnitRate           `xml:"UnitRate"`
+	PriceBasisQty           *xmlPriceBasisQuantity `xml:"PriceBasisQuantity"`
+	ItemRef                 struct {
 		LineNumber  string      `xml:"lineNumber,attr"`
 		ItemID      xmlItemID   `xml:"ItemID"`
 		Description xmlLangText `xml:"Description"`
@@ -367,9 +369,16 @@ type xmlInvoiceDetailItem struct {
 	LineSpecialHandling   *xmlTotal           `xml:"InvoiceDetailLineSpecialHandling"`
 	SpecialHandlingAmount *xmlTotal           `xml:"SpecialHandlingAmount"`
 	Discount              *xmlInvoiceDiscount `xml:"InvoiceDetailDiscount"`
+	TotalCharges          *xmlTotal           `xml:"TotalCharges"`
+	TotalAllowances       *xmlTotal           `xml:"TotalAllowances"`
 	GrossAmount           xmlTotal            `xml:"GrossAmount"`
 	NetAmount             xmlTotal            `xml:"NetAmount"`
 	Extrinsics            []xmlExtrinsic      `xml:"Extrinsic"`
+}
+
+type xmlUnitRate struct {
+	Money         xmlMoney `xml:"Money"`
+	UnitOfMeasure string   `xml:"UnitOfMeasure"`
 }
 
 type xmlInvoiceSummary struct {
@@ -379,6 +388,8 @@ type xmlInvoiceSummary struct {
 	ShippingAmount        *xmlTotal           `xml:"ShippingAmount"`
 	InvoiceDetailDiscount *xmlInvoiceDiscount `xml:"InvoiceDetailDiscount"`
 	Discount              *xmlInvoiceDiscount `xml:"Discount"`
+	TotalCharges          *xmlTotal           `xml:"TotalCharges"`
+	TotalAllowances       *xmlTotal           `xml:"TotalAllowances"`
 	GrossAmount           xmlTotal            `xml:"GrossAmount"`
 	NetAmount             xmlTotal            `xml:"NetAmount"`
 	DepositAmount         *xmlTotal           `xml:"DepositAmount"`
@@ -392,12 +403,13 @@ type xmlTax struct {
 }
 
 type xmlTaxDetail struct {
-	Category       string      `xml:"category,attr"`
-	Purpose        string      `xml:"purpose,attr"`
-	PercentageRate string      `xml:"percentageRate,attr"`
-	TaxableAmount  xmlTotal    `xml:"TaxableAmount"`
-	TaxAmount      xmlTotal    `xml:"TaxAmount"`
-	Description    xmlLangText `xml:"Description"`
+	Category          string      `xml:"category,attr"`
+	Purpose           string      `xml:"purpose,attr"`
+	PercentageRate    string      `xml:"percentageRate,attr"`
+	IsIncludedInPrice string      `xml:"isIncludedInPrice,attr"`
+	TaxableAmount     xmlTotal    `xml:"TaxableAmount"`
+	TaxAmount         xmlTotal    `xml:"TaxAmount"`
+	Description       xmlLangText `xml:"Description"`
 }
 
 type xmlOrderReference struct {

@@ -145,8 +145,30 @@ func AuditCart(items []CartItem, version string) []cxml.Diagnostic {
 		descLimit = 40
 	}
 	var diags []cxml.Diagnostic
+	prevLine := 0
 	for idx, it := range items {
-		n := idx + 1
+		n := it.LineNumber
+		if n <= 0 {
+			n = idx + 1
+		}
+		if prevLine == 0 && n > 1 {
+			diags = append(diags, cxml.Diagnostic{
+				Severity: "warning",
+				Code:     "WARN_OCI_INDEX_GAP",
+				Line:     n,
+				Field:    fmt.Sprintf("NEW_ITEM-*[%d]", n),
+				Message:  fmt.Sprintf("SAP OCI item indices start at %d instead of 1; SAP SRM/S/4HANA expects contiguous 1-based indices.", n),
+			})
+		} else if prevLine > 0 && n != prevLine+1 {
+			diags = append(diags, cxml.Diagnostic{
+				Severity: "warning",
+				Code:     "WARN_OCI_INDEX_GAP",
+				Line:     n,
+				Field:    fmt.Sprintf("NEW_ITEM-*[%d]", n),
+				Message:  fmt.Sprintf("Non-contiguous SAP OCI item index gap between [%d] and [%d]; SAP may stop reading at [%d].", prevLine, n, prevLine),
+			})
+		}
+		prevLine = n
 		if it.QuantityE4 <= 0 {
 			diags = append(diags, cxml.Diagnostic{
 				Severity: "error",
@@ -324,43 +346,82 @@ var (
 
 // ParseCartForm parses SAP OCI NEW_ITEM-*[n] POST form values back into CartItem slices.
 func ParseCartForm(values url.Values) ([]CartItem, error) {
+	items, _, err := ParseCartFormWithDiagnostics(values)
+	return items, err
+}
+
+// ParseCartFormWithDiagnostics parses SAP OCI NEW_ITEM-*[n] form values and returns
+// structural warnings/errors (such as 0-based indices) alongside parsed CartItems.
+func ParseCartFormWithDiagnostics(values url.Values) ([]CartItem, []cxml.Diagnostic, error) {
 	byIdx := make(map[int]map[string]string)
+	var diags []cxml.Diagnostic
 	for k, vals := range values {
 		if len(vals) == 0 {
 			continue
 		}
 		upperKey := strings.ToUpper(strings.TrimSpace(k))
 		if m := ociLongTextRe.FindStringSubmatch(upperKey); m != nil {
-			idx, _ := strconv.Atoi(m[1])
-			if idx > 0 {
-				if byIdx[idx] == nil {
-					byIdx[idx] = make(map[string]string)
+			idx, err := strconv.Atoi(m[1])
+			if err != nil {
+				return nil, diags, fmt.Errorf("invalid SAP OCI longtext index %q: %w", k, err)
+			}
+			if idx <= 0 {
+				diags = append(diags, cxml.Diagnostic{
+					Severity: "error",
+					Code:     "ERR_OCI_ZERO_INDEX",
+					Line:     idx,
+					Field:    upperKey,
+					Message:  fmt.Sprintf("SAP OCI index [%d] is invalid; NEW_ITEM indices must be 1-based positive integers.", idx),
+				})
+				continue
+			}
+			if byIdx[idx] == nil {
+				if len(byIdx) >= cxml.MaxLineItems {
+					return nil, diags, fmt.Errorf("%w: SAP OCI cart exceeds %d items", cxml.ErrTooLarge, cxml.MaxLineItems)
 				}
-				var parts []string
-				for _, v := range vals {
-					if t := strings.TrimSpace(v); t != "" {
-						parts = append(parts, t)
-					}
+				byIdx[idx] = make(map[string]string)
+			}
+			var parts []string
+			for _, v := range vals {
+				if t := strings.TrimSpace(v); t != "" {
+					parts = append(parts, t)
 				}
-				if len(parts) > 0 {
-					byIdx[idx]["LONGTEXT"] = strings.Join(parts, "\n")
-				}
+			}
+			if len(parts) > 0 {
+				byIdx[idx]["LONGTEXT"] = strings.Join(parts, "\n")
 			}
 			continue
 		}
 		val := strings.TrimSpace(vals[0])
 		if m := ociFieldRe.FindStringSubmatch(upperKey); m != nil {
-			idx, _ := strconv.Atoi(m[2])
-			if idx > 0 {
-				if byIdx[idx] == nil {
-					byIdx[idx] = make(map[string]string)
-				}
-				byIdx[idx][m[1]] = val
+			idx, err := strconv.Atoi(m[2])
+			if err != nil {
+				return nil, diags, fmt.Errorf("invalid SAP OCI item index %q: %w", k, err)
 			}
+			if idx <= 0 {
+				diags = append(diags, cxml.Diagnostic{
+					Severity: "error",
+					Code:     "ERR_OCI_ZERO_INDEX",
+					Line:     idx,
+					Field:    upperKey,
+					Message:  fmt.Sprintf("SAP OCI index [%d] is invalid; NEW_ITEM indices must be 1-based positive integers.", idx),
+				})
+				continue
+			}
+			if byIdx[idx] == nil {
+				if len(byIdx) >= cxml.MaxLineItems {
+					return nil, diags, fmt.Errorf("%w: SAP OCI cart exceeds %d items", cxml.ErrTooLarge, cxml.MaxLineItems)
+				}
+				byIdx[idx] = make(map[string]string)
+			}
+			byIdx[idx][m[1]] = val
 		}
 	}
 	if len(byIdx) == 0 {
-		return nil, fmt.Errorf("no NEW_ITEM-*[n] SAP OCI fields found")
+		if len(diags) > 0 {
+			return nil, diags, fmt.Errorf("no valid 1-based NEW_ITEM-*[n] SAP OCI fields found")
+		}
+		return nil, diags, fmt.Errorf("no NEW_ITEM-*[n] SAP OCI fields found")
 	}
 
 	indices := make([]int, 0, len(byIdx))
@@ -374,17 +435,17 @@ func ParseCartForm(values url.Values) ([]CartItem, error) {
 		f := byIdx[idx]
 		qtyE4, err := cxml.ParseDecimalE4(f["QUANTITY"])
 		if err != nil {
-			return nil, fmt.Errorf("NEW_ITEM-QUANTITY[%d]: %w", idx, err)
+			return nil, diags, fmt.Errorf("NEW_ITEM-QUANTITY[%d]: %w", idx, err)
 		}
 		if qtyE4 <= 0 {
-			return nil, fmt.Errorf("NEW_ITEM-QUANTITY[%d] must be positive", idx)
+			return nil, diags, fmt.Errorf("NEW_ITEM-QUANTITY[%d] must be positive", idx)
 		}
 		priceE4, priceE8, priceDisplay, _, err := cxml.ParseUnitPriceFlexible(f["PRICE"])
 		if err != nil {
-			return nil, fmt.Errorf("NEW_ITEM-PRICE[%d]: %w", idx, err)
+			return nil, diags, fmt.Errorf("NEW_ITEM-PRICE[%d]: %w", idx, err)
 		}
 		if priceE8 < 0 || (priceE8 == 0 && priceE4 < 0) {
-			return nil, fmt.Errorf("NEW_ITEM-PRICE[%d] cannot be negative", idx)
+			return nil, diags, fmt.Errorf("NEW_ITEM-PRICE[%d] cannot be negative", idx)
 		}
 		pu := 1
 		if rawPU := f["PRICEUNIT"]; rawPU != "" {
@@ -411,7 +472,7 @@ func ParseCartForm(values url.Values) ([]CartItem, error) {
 			LeadTimeDays: lt,
 		})
 	}
-	return items, nil
+	return items, diags, nil
 }
 
 func truncateRunes(s string, max int) string {

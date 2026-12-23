@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	version = "0.1.11"
+	version = "0.1.12"
 	commit  = "dev"
 )
 
@@ -192,7 +192,18 @@ func isOCIInput(label string, raw []byte) bool {
 
 func parseOCIKeyValues(raw []byte) url.Values {
 	vals := url.Values{}
-	for _, line := range strings.Split(string(raw), "\n") {
+	s := strings.TrimSpace(string(bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})))
+	if s == "" {
+		return vals
+	}
+	// If input contains '&' without newlines (or looks like application/x-www-form-urlencoded),
+	// decode via url.ParseQuery so percent-encoded brackets (%5B1%5D) and '+' spaces work cleanly.
+	if !strings.Contains(s, "\n") && (strings.Contains(s, "&") || strings.Contains(strings.ToUpper(s), "%5B")) {
+		if q, err := url.ParseQuery(s); err == nil && len(q) > 0 {
+			return q
+		}
+	}
+	for _, line := range strings.Split(s, "\n") {
 		t := strings.TrimSpace(line)
 		if t == "" || strings.HasPrefix(t, "#") {
 			continue
@@ -228,10 +239,15 @@ func checkSinglePayload(label string, raw []byte, opts cxml.ParseOptions, conten
 				return 1, map[string]any{"valid": false, "kind": "oci", "error": err.Error()}, "", nil, err
 			}
 		}
+		var parseDiags []cxml.Diagnostic
 		if hasCart {
-			items, err = oci.ParseCartForm(vals)
+			items, parseDiags, err = oci.ParseCartFormWithDiagnostics(vals)
 			if err != nil {
-				return 1, map[string]any{"valid": false, "kind": "oci", "error": err.Error()}, "", nil, err
+				payload := map[string]any{"valid": false, "kind": "oci", "error": err.Error()}
+				if len(parseDiags) > 0 {
+					payload["diagnostics"] = parseDiags
+				}
+				return 1, payload, "", parseDiags, err
 			}
 		}
 		if !hasSetup && !hasCart {
@@ -242,7 +258,7 @@ func checkSinglePayload(label string, raw []byte, opts cxml.ParseOptions, conten
 		if setup != nil {
 			ver = setup.OCIVersion
 		}
-		diags := oci.AuditCart(items, ver)
+		diags := append(parseDiags, oci.AuditCart(items, ver)...)
 		errCount := 0
 		for _, d := range diags {
 			if d.Severity == "error" {
@@ -519,6 +535,9 @@ func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if uErr != nil {
 			fmt.Fprintf(stderr, "cxmllint redact: %v\n", uErr)
 			return 1
+		}
+		if len(env.Attachments) > 0 {
+			fmt.Fprintf(stderr, "cxmllint redact: warning: stripped %d MIME attachment(s) from multipart envelope; only redacted root cXML is emitted\n", len(env.Attachments))
 		}
 		raw = env.XMLBytes
 	}
@@ -867,18 +886,46 @@ func handleMCPToolCall(params json.RawMessage) map[string]any {
 			payload = map[string]any{"xml": string(red), "summary": sum}
 		}
 	case "oci_check":
-		vals := url.Values{}
-		for _, line := range strings.Split(strArg("oci"), "\n") {
-			if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
-				vals.Add(strings.TrimSpace(k), strings.TrimSpace(v))
-			}
+		vals := parseOCIKeyValues([]byte(strArg("oci")))
+		var setup *oci.SetupRequest
+		var items []oci.CartItem
+		var parseDiags []cxml.Diagnostic
+		var err error
+		hasSetup := hasOCIKey(vals, "HOOK_URL")
+		hasCart := hasOCIKey(vals, "NEW_ITEM-")
+		if hasSetup {
+			setup, err = oci.ParseSetupParams(vals)
 		}
-		items, err := oci.ParseCartForm(vals)
+		if err == nil && hasCart {
+			items, parseDiags, err = oci.ParseCartFormWithDiagnostics(vals)
+		}
+		if err == nil && !hasSetup && !hasCart {
+			err = fmt.Errorf("no HOOK_URL or NEW_ITEM-*[n] SAP OCI fields found")
+		}
 		if err != nil {
-			payload = map[string]any{"valid": false, "error": err.Error()}
+			p := map[string]any{"valid": false, "error": err.Error()}
+			if len(parseDiags) > 0 {
+				p["diagnostics"] = parseDiags
+			}
+			payload = p
 			isError = true
 		} else {
-			payload = map[string]any{"valid": true, "items": items, "diagnostics": oci.AuditCart(items, "")}
+			ver := ""
+			if setup != nil {
+				ver = setup.OCIVersion
+			}
+			diags := append(parseDiags, oci.AuditCart(items, ver)...)
+			errCount := 0
+			for _, d := range diags {
+				if d.Severity == "error" {
+					errCount++
+				}
+			}
+			p := map[string]any{"valid": errCount == 0, "errors_count": errCount, "items": items, "diagnostics": diags}
+			if setup != nil {
+				p["oci_setup"] = setup
+			}
+			payload = p
 		}
 	default:
 		payload = map[string]any{"error": "unknown tool " + call.Name}

@@ -104,8 +104,10 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 			}
 		}
 
-		isXMLPart := partMedia == "text/xml" || partMedia == "application/xml" || strings.HasSuffix(partMedia, "+xml")
-		isRootCandidate := env.XMLBytes == nil && ((startCID != "" && cid == startCID) || (startCID == "" && isXMLPart))
+		isXMLPart := partMedia == "text/xml" || partMedia == "application/xml" || partMedia == "application/cxml" || strings.HasSuffix(partMedia, "+xml")
+		isExplicitStart := startCID != "" && cid == startCID
+		isRootCandidate := (env.XMLBytes == nil && (isExplicitStart || (startCID == "" && isXMLPart))) ||
+			(startCID == "" && partMedia == "application/cxml" && !bytes.Contains(bytes.ToLower(env.XMLBytes), []byte("<cxml")))
 
 		var partReader io.Reader = io.LimitReader(part, int64(MaxPartBytes)*2)
 		if strings.EqualFold(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")), "base64") {
@@ -122,6 +124,16 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 			if len(data) > MaxPartBytes {
 				clear(data)
 				return nil, fmt.Errorf("%w: MIME part exceeds %d bytes", ErrTooLarge, MaxPartBytes)
+			}
+			if env.XMLBytes != nil {
+				// Previous XML candidate wasn't cXML; demote it to an attachment fingerprint.
+				sum := sha256.Sum256(env.XMLBytes)
+				env.Attachments = append(env.Attachments, Attachment{
+					ContentType: "text/xml",
+					SizeBytes:   int64(len(env.XMLBytes)),
+					SHA256:      hex.EncodeToString(sum[:]),
+				})
+				clear(env.XMLBytes)
 			}
 			env.XMLBytes = data
 			continue
@@ -281,20 +293,28 @@ func (w *whitespaceStripReader) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	n, err := w.r.Read(p)
-	if n > 0 {
-		out := 0
-		for i := 0; i < n; i++ {
-			c := p[i]
-			if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
-				continue
+	for {
+		n, err := w.r.Read(p)
+		if n > 0 {
+			out := 0
+			for i := 0; i < n; i++ {
+				c := p[i]
+				if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+					continue
+				}
+				p[out] = c
+				out++
 			}
-			p[out] = c
-			out++
+			if out > 0 || err != nil {
+				return out, err
+			}
+			// Whitespace-only chunk with err == nil: loop to satisfy io.Reader contract.
+			continue
 		}
-		n = out
+		if err != nil {
+			return 0, err
+		}
 	}
-	return n, err
 }
 
 func writeWrappedBase64(w io.Writer, raw []byte) error {
