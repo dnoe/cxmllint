@@ -116,3 +116,8 @@ go run ./cmd/cxmlconform
 - **Webhook Pipeline Mix-ins:** [`sievehook.dev`](https://sievehook.dev) / [`sievelint`](https://github.com/dnoe/sievelint) (JSONPath filtering, deduplication & HMAC verification) · [`maphook.dev`](https://maphook.dev) / [`maplint`](https://github.com/dnoe/maplint) (deterministic JSON-to-JSON schema mapping) · [`spoolhook.dev`](https://spoolhook.dev) / [`spoolctl`](https://github.com/dnoe/spoolctl) (durable webhook buffering, retries & replay)
 - **EDI, Transport & Procurement:** [`x12hook.dev`](https://x12hook.dev) ([`x12lint`](https://github.com/dnoe/x12lint)) · [`edifacthook.dev`](https://edifacthook.dev) ([`edifactlint`](https://github.com/dnoe/edifactlint)) · [`as2hook.dev`](https://as2hook.dev) ([`as2send`](https://github.com/dnoe/as2send)) · [`zughook.dev`](https://zughook.dev)
 - **Logistics, Industrial & Finance:** [`cargohook.dev`](https://cargohook.dev) ([`cargolint`](https://github.com/dnoe/cargolint)) · [`gpshook.dev`](https://gpshook.dev) ([`gpslint`](https://github.com/dnoe/gpslint)) · [`ocpphook.dev`](https://ocpphook.dev) ([`ocpplint`](https://github.com/dnoe/ocpplint)) · [`ledeshook.dev`](https://ledeshook.dev) ([`ledeslint`](https://github.com/dnoe/ledeslint)) · [`xerhook.dev`](https://xerhook.dev) ([`xerlint`](https://github.com/dnoe/xerlint))
+
+## E-Commerce PunchOut Connectors (MIT)
+
+- [`connectors/shopify`](connectors/shopify): Drop-in `shopify-bridge.js` storefront script for `?punchout_token=` cart capture and auto-POST return.
+- [`connectors/woocommerce`](connectors/woocommerce): Single-file `cxmlhook-woocommerce.php` WordPress/WooCommerce plugin with `WC()->session` tracking and HMAC-verified `OrderRequest` webhook ingestion.
