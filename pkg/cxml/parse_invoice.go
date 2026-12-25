@@ -444,7 +444,16 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		if hOrd.OrderSummary != nil && strings.TrimSpace(hOrd.OrderSummary.SubtotalAmount.Money.Amount) != "" {
 			hasHeaderOrderSub = true
 			ordSub, _ = parseMoneyCurrencyChecked(hOrd.OrderSummary.SubtotalAmount.Money, currency, 0, "InvoiceDetailHeaderOrder.InvoiceDetailOrderSummary.SubtotalAmount", &diags)
-			headerOrdersSub, _ = AddInt64Checked(headerOrdersSub, ordSub)
+			var hSubErr error
+			headerOrdersSub, hSubErr = AddInt64Checked(headerOrdersSub, ordSub)
+			if hSubErr != nil {
+				diags = append(diags, Diagnostic{
+					Severity: "error",
+					Code:     "ERR_AMOUNT_OVERFLOW",
+					Field:    "InvoiceDetailHeaderOrder.InvoiceDetailOrderSummary.SubtotalAmount",
+					Message:  fmt.Sprintf("Invoice header order subtotal sum overflows int64: %v", hSubErr),
+				})
+			}
 			hItems = []InvoiceItem{{
 				InvoiceLineNumber:     1,
 				Currency:              currency,
@@ -468,7 +477,7 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 			childNonZeroByParent[it.ParentLineNumber] = true
 		}
 	}
-	var computedSub, lineTaxSum, lineShipSum, lineHandSum, lineDiscSum int64
+	var computedSub, lineTaxSum, lineIncludedTaxSum, lineShipSum, lineHandSum, lineDiscSum int64
 	for _, it := range out.Items {
 		if strings.EqualFold(it.ItemType, "composite") && childNonZeroByParent[it.InvoiceLineNumber] {
 			continue
@@ -477,6 +486,11 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 		computedSub, subErr = AddInt64Checked(computedSub, it.ReportedSubtotalMinor)
 		if subErr == nil && out.IsTaxInLine {
 			lineTaxSum, subErr = AddInt64Checked(lineTaxSum, it.TaxMinor)
+			for _, td := range it.TaxDetails {
+				if subErr == nil && td.IsIncludedInPrice {
+					lineIncludedTaxSum, subErr = AddInt64Checked(lineIncludedTaxSum, td.TaxAmountMinor)
+				}
+			}
 		}
 		if subErr == nil && out.IsShippingInLine {
 			lineShipSum, subErr = AddInt64Checked(lineShipSum, it.LineShippingMinor)
@@ -581,22 +595,19 @@ func mapInvoiceDetailRequest(inv *xmlInvoiceDetailRequest, opts ParseOptions) (*
 	if sum.TotalAllowances != nil {
 		sumAllowMin, _ = parseMoneyCurrencyChecked(sum.TotalAllowances.Money, currency, 0, "InvoiceDetailSummary.TotalAllowances", &diags)
 	}
-	// If all TaxDetail entries are marked isIncludedInPrice="yes", tax is already inside SubtotalAmount.
+	// Subtract any TaxDetail entries marked isIncludedInPrice="yes" since they are already inside SubtotalAmount.
+	var ovfErr error
 	effTaxForTotal := effTaxMin
 	if len(sumTaxDetails) > 0 {
-		allIncluded := true
-		for _, td := range sumTaxDetails {
-			if !td.IsIncludedInPrice {
-				allIncluded = false
-				break
-			}
-		}
-		if allIncluded {
-			effTaxForTotal = 0
-		}
+		effTaxForTotal, ovfErr = subtractIncludedTax(effTaxMin, sumTaxDetails)
+	} else if out.IsTaxInLine && lineIncludedTaxSum != 0 {
+		effTaxForTotal, ovfErr = SubInt64Checked(effTaxMin, lineIncludedTaxSum)
 	}
 
-	compGross, ovfErr := AddInt64Checked(computedSub, effTaxForTotal)
+	var compGross int64
+	if ovfErr == nil {
+		compGross, ovfErr = AddInt64Checked(computedSub, effTaxForTotal)
+	}
 	if ovfErr == nil {
 		compGross, ovfErr = AddInt64Checked(compGross, effShipMin)
 	}

@@ -29,12 +29,16 @@ func ParseEnvelope(contentType string, body []byte, opts ParseOptions) (*Documen
 	if err != nil {
 		return nil, err
 	}
-	doc, err := Parse(env.XMLBytes, opts)
+	prolog, err := InspectProlog(env.XMLBytes)
+	if err != nil {
+		return nil, err
+	}
+	doc, err := parseWithProlog(prolog, opts)
 	if err != nil {
 		return nil, err
 	}
 	doc.Attachments = env.Attachments
-	if cidDiags := validateCIDReferences(env.XMLBytes, env.Attachments); len(cidDiags) > 0 {
+	if cidDiags := validateCIDReferences(prolog.Cleaned, env.Attachments); len(cidDiags) > 0 {
 		doc.ParseDiagnostics = append(doc.ParseDiagnostics, cidDiags...)
 		doc.Diagnostics = append(doc.Diagnostics, cidDiags...)
 	}
@@ -47,6 +51,10 @@ func Parse(raw []byte, opts ParseOptions) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseWithProlog(prolog, opts)
+}
+
+func parseWithProlog(prolog PrologInfo, opts ParseOptions) (*Document, error) {
 
 	var root xmlCXML
 	dec := xml.NewDecoder(bytes.NewReader(prolog.Cleaned))

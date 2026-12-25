@@ -14,6 +14,23 @@ type AuditOptions struct {
 	AllowPositiveCreditMemo bool
 }
 
+func subtractIncludedTax(totalTax int64, details []TaxDetail) (int64, error) {
+	var included int64
+	for _, td := range details {
+		if td.IsIncludedInPrice {
+			var err error
+			included, err = AddInt64Checked(included, td.TaxAmountMinor)
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
+	if included == 0 {
+		return totalTax, nil
+	}
+	return SubInt64Checked(totalTax, included)
+}
+
 func isValidCXMLTimestamp(ts string) bool {
 	s := strings.TrimSpace(ts)
 	for _, layout := range []string{
@@ -489,20 +506,11 @@ func Audit(doc *Document, opts AuditOptions) []Diagnostic {
 				}
 				expectedGross, gErr := AddInt64Checked(it.ReportedSubtotalMinor, it.LineShippingMinor)
 				if gErr == nil {
-					taxForGross := it.TaxMinor
-					if len(it.TaxDetails) > 0 {
-						allIncl := true
-						for _, td := range it.TaxDetails {
-							if !td.IsIncludedInPrice {
-								allIncl = false
-								break
-							}
-						}
-						if allIncl {
-							taxForGross = 0
-						}
+					var taxForGross int64
+					taxForGross, gErr = subtractIncludedTax(it.TaxMinor, it.TaxDetails)
+					if gErr == nil {
+						expectedGross, gErr = AddInt64Checked(expectedGross, taxForGross)
 					}
-					expectedGross, gErr = AddInt64Checked(expectedGross, taxForGross)
 				}
 				if gErr == nil {
 					expectedGross, gErr = AddInt64Checked(expectedGross, it.LineSpecialHandlingMinor)

@@ -72,6 +72,11 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 	mr := multipart.NewReader(bytes.NewReader(body), boundary)
 
 	env := &Envelope{}
+	var rootMeta struct {
+		cid         string
+		fname       string
+		contentType string
+	}
 	partCount := 0
 	for {
 		part, err := mr.NextPart()
@@ -107,7 +112,7 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 		isXMLPart := partMedia == "text/xml" || partMedia == "application/xml" || partMedia == "application/cxml" || strings.HasSuffix(partMedia, "+xml")
 		isExplicitStart := startCID != "" && cid == startCID
 		isRootCandidate := (env.XMLBytes == nil && (isExplicitStart || (startCID == "" && isXMLPart))) ||
-			(startCID == "" && partMedia == "application/cxml" && !bytes.Contains(bytes.ToLower(env.XMLBytes), []byte("<cxml")))
+			(startCID == "" && partMedia == "application/cxml" && !looksLikeCXMLRoot(env.XMLBytes))
 
 		var partReader io.Reader = io.LimitReader(part, int64(MaxPartBytes)*2)
 		if strings.EqualFold(strings.TrimSpace(part.Header.Get("Content-Transfer-Encoding")), "base64") {
@@ -126,16 +131,25 @@ func UnpackEnvelope(contentType string, body []byte) (*Envelope, error) {
 				return nil, fmt.Errorf("%w: MIME part exceeds %d bytes", ErrTooLarge, MaxPartBytes)
 			}
 			if env.XMLBytes != nil {
-				// Previous XML candidate wasn't cXML; demote it to an attachment fingerprint.
+				// Previous XML candidate wasn't cXML; demote it to an attachment fingerprint preserving metadata.
 				sum := sha256.Sum256(env.XMLBytes)
+				demotedCT := rootMeta.contentType
+				if demotedCT == "" {
+					demotedCT = "text/xml"
+				}
 				env.Attachments = append(env.Attachments, Attachment{
-					ContentType: "text/xml",
+					ContentID:   rootMeta.cid,
+					Filename:    rootMeta.fname,
+					ContentType: demotedCT,
 					SizeBytes:   int64(len(env.XMLBytes)),
 					SHA256:      hex.EncodeToString(sum[:]),
 				})
 				clear(env.XMLBytes)
 			}
 			env.XMLBytes = data
+			rootMeta.cid = cid
+			rootMeta.fname = fname
+			rootMeta.contentType = partMedia
 			continue
 		}
 
@@ -346,9 +360,27 @@ func normalizeContentID(raw string) string {
 	return strings.TrimSpace(s)
 }
 
+func looksLikeCXMLRoot(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	b := raw
+	if decoded, _, isUTF16, err := normalizeUTF16ToUTF8(raw); err == nil && isUTF16 {
+		b = decoded
+	}
+	return bytes.Contains(bytes.ToLower(b), []byte("<cxml"))
+}
+
 func validateCIDReferences(xmlBytes []byte, attachments []Attachment) []Diagnostic {
 	if len(xmlBytes) == 0 {
 		return nil
+	}
+	if decoded, _, isUTF16, err := normalizeUTF16ToUTF8(xmlBytes); err == nil && isUTF16 {
+		if prolog, pErr := InspectProlog(xmlBytes); pErr == nil {
+			xmlBytes = prolog.Cleaned
+		} else {
+			xmlBytes = decoded
+		}
 	}
 	present := make(map[string]bool, len(attachments)*2)
 	for _, att := range attachments {
