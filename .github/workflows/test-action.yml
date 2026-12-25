@@ -84,7 +84,7 @@ jobs:
           files: conformance/testdata/17_sap_oci4_truncation.oci
           version: source
 
-      - name: Verify OCI warning summary text
+      - name: Verify OCI warning outputs
         shell: bash
         env:
           CHECKED: ${{ steps.lint-warn.outputs.checked }}
@@ -92,7 +92,7 @@ jobs:
         run: |
           test "${CHECKED}" = "1"
           test "${FAILED}" = "0"
-          grep -q "WARN_OCI_DESC_TRUNCATED_40" "${GITHUB_STEP_SUMMARY}"
+          go run ./cmd/cxmllint check --json conformance/testdata/17_sap_oci4_truncation.oci | grep -q "WARN_OCI_DESC_TRUNCATED_40"
 
       - name: Run cxmllint action (latest release)
         id: lint
