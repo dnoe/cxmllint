@@ -63,7 +63,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
-          files: conformance/testdata/06_ariba_missing_unspsc.xml
+          files: conformance/testdata/08_currency_mismatch.xml
           version: source
 
       - name: Verify diagnostic error handling
