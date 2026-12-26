@@ -107,3 +107,27 @@ func TestNormalizeUTF16ToUTF8StreamingAndBounds(t *testing.T) {
 		t.Fatalf("allocated %d bytes for %d byte input (limit %d)", delta, len(largeIn), limit)
 	}
 }
+
+func FuzzNormalizeUTF16AllocBound(f *testing.F) {
+	f.Add(encodeUTF16Test(`<?xml version="1.0" encoding="UTF-16"?><cXML><A>hello</A></cXML>`, false, true))
+	f.Add(encodeUTF16Test(`<?xml version="1.0" encoding="UTF-16BE"?><cXML><A>中🚀</A></cXML>`, true, true))
+	f.Add([]byte{0xFF, 0xFE, '<', 0x00, 0x00, 0xD8, '>', 0x00})
+	f.Add([]byte(`<cXML/>`))
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 256<<10 {
+			return
+		}
+		out, _, _, err := normalizeUTF16ToUTF8(data)
+		if err != nil {
+			return
+		}
+		if len(out) > MaxDocumentBytes {
+			t.Fatalf("decoded output %d exceeds MaxDocumentBytes %d", len(out), MaxDocumentBytes)
+		}
+		// UTF-16 code units (2B) expand to at most 3B UTF-8 (1.5x) + small header tolerance.
+		if len(data) > 1024 && len(out) > len(data)*2 {
+			t.Fatalf("unexpected UTF-16 expansion: in=%d out=%d", len(data), len(out))
+		}
+	})
+}
