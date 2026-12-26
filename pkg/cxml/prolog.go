@@ -603,29 +603,56 @@ func normalizeUTF16ToUTF8(b []byte) (out []byte, hadBOM bool, isUTF16 bool, err 
 	if len(payload)%2 != 0 {
 		return nil, hadBOM, true, fmt.Errorf("%w: odd byte length in UTF-16 XML payload", ErrMalformedXML)
 	}
-	units := make([]uint16, len(payload)/2)
-	for i := 0; i < len(payload); i += 2 {
+	// Each UTF-16 code unit (2 bytes) decodes to at least 1 UTF-8 byte, so any input
+	// longer than 2*MaxDocumentBytes is guaranteed to exceed MaxDocumentBytes once decoded.
+	if len(payload) > MaxDocumentBytes*2 {
+		return nil, hadBOM, true, fmt.Errorf("%w: decoded payload exceeds %d bytes", ErrTooLarge, MaxDocumentBytes)
+	}
+	initCap := len(payload)/2 + 64
+	if initCap > MaxDocumentBytes {
+		initCap = MaxDocumentBytes
+	}
+	utf8Bytes := make([]byte, 0, initCap)
+	var encBuf [utf8.UTFMax]byte
+	for i := 0; i < len(payload); {
 		var u uint16
 		if bigEndian {
 			u = uint16(payload[i])<<8 | uint16(payload[i+1])
 		} else {
 			u = uint16(payload[i]) | uint16(payload[i+1])<<8
 		}
+		i += 2
 		if u == 0 {
 			return nil, hadBOM, true, fmt.Errorf("%w: NUL byte not allowed", ErrMalformedXML)
 		}
-		units[i/2] = u
-	}
-	runes := utf16.Decode(units)
-	var sb strings.Builder
-	sb.Grow(len(runes) * 2)
-	for _, r := range runes {
-		if r == '\uFEFF' && sb.Len() == 0 {
+		var r rune
+		if utf16.IsSurrogate(rune(u)) && u >= 0xD800 && u <= 0xDBFF && i+1 < len(payload) {
+			var u2 uint16
+			if bigEndian {
+				u2 = uint16(payload[i])<<8 | uint16(payload[i+1])
+			} else {
+				u2 = uint16(payload[i]) | uint16(payload[i+1])<<8
+			}
+			if u2 >= 0xDC00 && u2 <= 0xDFFF {
+				r = utf16.DecodeRune(rune(u), rune(u2))
+				i += 2
+			} else {
+				r = utf8.RuneError
+			}
+		} else if utf16.IsSurrogate(rune(u)) {
+			r = utf8.RuneError
+		} else {
+			r = rune(u)
+		}
+		if r == '\uFEFF' && len(utf8Bytes) == 0 {
 			continue
 		}
-		sb.WriteRune(r)
+		w := utf8.EncodeRune(encBuf[:], r)
+		if len(utf8Bytes)+w > MaxDocumentBytes {
+			return nil, hadBOM, true, fmt.Errorf("%w: decoded payload exceeds %d bytes", ErrTooLarge, MaxDocumentBytes)
+		}
+		utf8Bytes = append(utf8Bytes, encBuf[:w]...)
 	}
-	utf8Bytes := []byte(sb.String())
 	if bytes.HasPrefix(bytes.TrimSpace(utf8Bytes), []byte("<?xml")) {
 		if end := bytes.Index(utf8Bytes, []byte("?>")); end >= 0 {
 			header := utf8Bytes[:end+2]
@@ -637,15 +664,23 @@ func normalizeUTF16ToUTF8(b []byte) (out []byte, hadBOM bool, isUTF16 bool, err 
 				return m
 			})
 			if !bytes.Equal(header, rewritten) {
-				var merged bytes.Buffer
-				merged.Write(rewritten)
-				merged.Write(utf8Bytes[end+2:])
-				utf8Bytes = merged.Bytes()
+				if len(rewritten) <= len(header) {
+					diff := len(header) - len(rewritten)
+					copy(utf8Bytes, rewritten)
+					copy(utf8Bytes[len(rewritten):], utf8Bytes[len(header):])
+					utf8Bytes = utf8Bytes[:len(utf8Bytes)-diff]
+				} else {
+					newLen := len(rewritten) + len(utf8Bytes) - len(header)
+					if newLen > MaxDocumentBytes {
+						return nil, hadBOM, true, fmt.Errorf("%w: decoded payload exceeds %d bytes", ErrTooLarge, MaxDocumentBytes)
+					}
+					merged := make([]byte, newLen)
+					copy(merged, rewritten)
+					copy(merged[len(rewritten):], utf8Bytes[len(header):])
+					utf8Bytes = merged
+				}
 			}
 		}
-	}
-	if len(utf8Bytes) > MaxDocumentBytes {
-		return nil, hadBOM, true, fmt.Errorf("%w: decoded payload exceeds %d bytes", ErrTooLarge, MaxDocumentBytes)
 	}
 	return utf8Bytes, hadBOM, true, nil
 }

@@ -150,22 +150,95 @@ class CXMLHook_WooCommerce_Connector {
             return new WP_REST_Response(array('error' => 'invalid signature'), 401);
         }
         $event = json_decode($raw, true);
-        if (!is_array($event) || empty($event['order'])) {
+        if (!is_array($event)) {
             return new WP_REST_Response(array('ok' => true, 'ignored' => true), 200);
         }
-        $po = $event['order'];
+        $po = $event['order'] ?? ($event['payload']['order'] ?? null);
+        if (!is_array($po)) {
+            return new WP_REST_Response(array('ok' => true, 'ignored' => true), 200);
+        }
+        $payload_id = sanitize_text_field($event['payload_id'] ?? ($event['payload']['payload_id'] ?? ''));
+        if ($payload_id !== '' && function_exists('wc_get_orders')) {
+            $existing = wc_get_orders(array(
+                'limit'      => 1,
+                'meta_key'   => '_cxml_payload_id',
+                'meta_value' => $payload_id,
+                'return'     => 'ids',
+            ));
+            if (!empty($existing)) {
+                return new WP_REST_Response(array(
+                    'ok'          => true,
+                    'duplicate'   => true,
+                    'wc_order_id' => $existing[0],
+                ), 200);
+            }
+        }
+
+        // Validate every line SKU, quantity, and negotiated UnitPrice before creating an order.
+        $minor = function_exists('wc_get_price_decimals') ? wc_get_price_decimals() : 2;
+        $resolved_lines = array();
+        foreach (($po['items'] ?? array()) as $line) {
+            $sku = sanitize_text_field($line['supplier_part_id'] ?? '');
+            $pid = $sku !== '' ? wc_get_product_id_by_sku($sku) : 0;
+            $product = $pid ? wc_get_product($pid) : null;
+            if (!$product) {
+                return new WP_REST_Response(array(
+                    'error' => 'unknown sku',
+                    'sku'   => $sku,
+                ), 422);
+            }
+            $qty_raw = trim((string) ($line['quantity'] ?? '1'));
+            if (!preg_match('/^\d+(\.\d+)?$/', $qty_raw)) {
+                return new WP_REST_Response(array(
+                    'error'    => 'invalid quantity',
+                    'sku'      => $sku,
+                    'quantity' => $qty_raw,
+                ), 422);
+            }
+            $qty = (float) $qty_raw;
+            if ($qty <= 0) {
+                return new WP_REST_Response(array(
+                    'error'    => 'non-positive quantity',
+                    'sku'      => $sku,
+                    'quantity' => $qty_raw,
+                ), 422);
+            }
+            $is_fractional = (floor($qty) != $qty);
+            if ($is_fractional && !apply_filters('cxmlhook_allow_decimal_quantity', false, $product, $line)) {
+                return new WP_REST_Response(array(
+                    'error'    => 'fractional quantity not supported for item',
+                    'sku'      => $sku,
+                    'quantity' => $qty_raw,
+                ), 422);
+            }
+            $qty_arg = $is_fractional ? $qty : (int) $qty;
+            $args = array();
+            if (isset($line['computed_line']) && is_numeric($line['computed_line'])) {
+                $line_total = round((float) $line['computed_line'], $minor);
+                $args['subtotal'] = $line_total;
+                $args['total']    = $line_total;
+            } elseif (isset($line['unit_price']) && is_numeric($line['unit_price'])) {
+                $line_total = round((float) $line['unit_price'] * $qty, $minor);
+                $args['subtotal'] = $line_total;
+                $args['total']    = $line_total;
+            }
+            $resolved_lines[] = array(
+                'product' => $product,
+                'qty'     => $qty_arg,
+                'args'    => $args,
+            );
+        }
+
         $order = wc_create_order(array('status' => 'processing'));
         $order->set_currency(sanitize_text_field($po['currency'] ?? get_woocommerce_currency()));
         $order->set_payment_method('cxml_po');
         $order->set_payment_method_title('Purchase Order (cXML)');
         $order->update_meta_data('_cxml_po_number', sanitize_text_field($po['order_id'] ?? ''));
-        $order->update_meta_data('_cxml_payload_id', sanitize_text_field($event['payload_id'] ?? ''));
-        foreach (($po['items'] ?? array()) as $line) {
-            $sku = sanitize_text_field($line['supplier_part_id'] ?? '');
-            $pid = $sku ? wc_get_product_id_by_sku($sku) : 0;
-            if ($pid) {
-                $order->add_product(wc_get_product($pid), (int) round((float) ($line['quantity'] ?? 1)));
-            }
+        if ($payload_id !== '') {
+            $order->update_meta_data('_cxml_payload_id', $payload_id);
+        }
+        foreach ($resolved_lines as $item) {
+            $order->add_product($item['product'], $item['qty'], $item['args']);
         }
         $order->calculate_totals();
         $order->save();
