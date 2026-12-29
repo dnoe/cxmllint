@@ -51,6 +51,9 @@ func CurrencyScale(currency string) int {
 // for e4, and for money allow trailing zeros beyond scale (e.g. "12.5000" USD -> 1250) while rejecting
 // non-zero sub-minor digits unless ParseMoneyMinorRounded is used.
 func ParseScaledInt(raw string, scale int) (int64, error) {
+	if scale < 0 || scale > 18 {
+		return 0, fmt.Errorf("invalid scale %d (must be between 0 and 18)", scale)
+	}
 	s := strings.TrimSpace(raw)
 	if s == "" {
 		return 0, fmt.Errorf("empty decimal string")
@@ -107,18 +110,40 @@ func ParseScaledInt(raw string, scale int) (int64, error) {
 	}
 
 	var val int64
-	const maxDiv10 = (1<<63 - 1) / 10
+	const maxDiv10 = math.MaxInt64 / 10
+	maxLast := int64(7)
+	if neg {
+		maxLast = 8
+	}
+	digitsLen := len(intPart) + len(fracPart)
+	pos := 0
 	for i := 0; i < len(intPart); i++ {
 		d := int64(intPart[i] - '0')
-		if val > maxDiv10 || (val == maxDiv10 && d > 7) {
+		pos++
+		limit := int64(7)
+		if neg && pos == digitsLen {
+			limit = maxLast
+		}
+		if val > maxDiv10 || (val == maxDiv10 && d > limit) {
 			return 0, fmt.Errorf("decimal overflow in %q", raw)
+		}
+		if neg && pos == digitsLen && val == maxDiv10 && d == 8 {
+			return math.MinInt64, nil
 		}
 		val = val*10 + d
 	}
 	for i := 0; i < len(fracPart); i++ {
 		d := int64(fracPart[i] - '0')
-		if val > maxDiv10 || (val == maxDiv10 && d > 7) {
+		pos++
+		limit := int64(7)
+		if neg && pos == digitsLen {
+			limit = maxLast
+		}
+		if val > maxDiv10 || (val == maxDiv10 && d > limit) {
 			return 0, fmt.Errorf("decimal overflow in %q", raw)
+		}
+		if neg && pos == digitsLen && val == maxDiv10 && d == 8 {
+			return math.MinInt64, nil
 		}
 		val = val*10 + d
 	}

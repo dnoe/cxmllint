@@ -186,7 +186,7 @@ func classifySensitiveElement(name xml.Name, attrName string) string {
 	switch name.Local {
 	case "SharedSecret", "CredentialMac", "DigitalSignature", "PCard", "PaymentToken":
 		return "secret"
-	case "SignatureValue", "X509Certificate", "X509SKI", "KeyValue",
+	case "SignatureValue", "DigestValue", "KeyInfo", "X509Certificate", "X509SKI", "KeyValue",
 		"EncapsulatedX509Certificate", "RSAKeyValue", "ECKeyValue", "DSAKeyValue",
 		"Modulus", "Exponent", "P", "Q", "G", "Y", "PublicKey":
 		return "secret"
@@ -232,7 +232,7 @@ func writeEscapedPreservingWS(out *bytes.Buffer, s string) {
 func isSensitiveExtrinsicName(raw string) bool {
 	name := strings.ToLower(strings.TrimSpace(raw))
 	for _, kw := range []string{
-		"email", "user", "name", "secret", "token", "phone",
+		"email", "user", "name", "secret", "token", "phone", "bearer",
 		"password", "pwd", "pass", "key", "auth", "session", "cookie", "credential", "mac",
 		"tax", "vat", "ein", "ssn", "iban", "swift", "bic", "bank", "account", "routing", "card", "pan",
 	} {
@@ -286,6 +286,11 @@ func maskElementText(stack, attrs, sensitiveKinds []string, val, salt string, su
 	case "Email":
 		sum.ContactsMasked++
 		return "user-" + shortHash(salt, val) + "@redacted.invalid"
+	case "CountryCode":
+		if parent == "TelephoneNumber" {
+			sum.ContactsMasked++
+			return "000"
+		}
 	case "AreaOrCityCode":
 		sum.ContactsMasked++
 		return "000"

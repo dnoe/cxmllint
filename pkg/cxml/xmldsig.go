@@ -157,11 +157,22 @@ func parseXMLDOM(raw []byte) (*domNode, error) {
 
 	i := 0
 	n := len(norm)
+	tokens := 0
+	countToken := func() error {
+		tokens++
+		if tokens > MaxXMLTokens {
+			return fmt.Errorf("%w: XML token limit (%d) exceeded", ErrTooLarge, MaxXMLTokens)
+		}
+		return nil
+	}
 	for i < n {
 		if norm[i] != '<' {
 			j := strings.IndexByte(norm[i:], '<')
 			if j < 0 {
 				j = n - i
+			}
+			if err := countToken(); err != nil {
+				return nil, err
 			}
 			txt := unescapeXMLText(norm[i : i+j])
 			if len(stack) > 0 && txt != "" {
@@ -170,6 +181,9 @@ func parseXMLDOM(raw []byte) (*domNode, error) {
 			}
 			i += j
 			continue
+		}
+		if err := countToken(); err != nil {
+			return nil, err
 		}
 		if strings.HasPrefix(norm[i:], "<!--") {
 			end := strings.Index(norm[i+4:], "-->")
@@ -232,6 +246,11 @@ func parseXMLDOM(raw []byte) (*domNode, error) {
 			if len(stack) == 0 {
 				return nil, fmt.Errorf("%w: unexpected end tag", ErrMalformedXML)
 			}
+			closeQName := strings.TrimSpace(norm[i+2 : i+2+end])
+			top := stack[len(stack)-1]
+			if closeQName != top.qname() {
+				return nil, fmt.Errorf("%w: mismatched closing tag </%s> for <%s>", ErrMalformedXML, closeQName, top.qname())
+			}
 			stack = stack[:len(stack)-1]
 			nsStack = nsStack[:len(nsStack)-1]
 			i = i + 2 + end + 1
@@ -285,9 +304,15 @@ func parseXMLDOM(raw []byte) (*domNode, error) {
 		if selfClose {
 			nsStack = nsStack[:len(nsStack)-1]
 		} else {
+			if len(stack)+1 > MaxNestingDepth {
+				return nil, fmt.Errorf("%w: XML depth %d exceeds limit %d", ErrDepthExceeded, len(stack)+1, MaxNestingDepth)
+			}
 			stack = append(stack, node)
 		}
 		i = tagEnd
+	}
+	if len(stack) != 0 {
+		return nil, fmt.Errorf("%w: unclosed element <%s>", ErrMalformedXML, stack[len(stack)-1].qname())
 	}
 	if root == nil {
 		return nil, fmt.Errorf("%w: empty DOM", ErrMalformedXML)
@@ -425,11 +450,11 @@ func unescapeXMLEntities(s string, isAttr bool) string {
 			sb.WriteByte('\'')
 		default:
 			if strings.HasPrefix(ref, "#x") || strings.HasPrefix(ref, "#X") {
-				if v, err := strconv.ParseInt(ref[2:], 16, 32); err == nil {
+				if v, err := strconv.ParseInt(ref[2:], 16, 32); err == nil && isValidXML10Rune(rune(v)) {
 					sb.WriteRune(rune(v))
 				}
 			} else if strings.HasPrefix(ref, "#") {
-				if v, err := strconv.ParseInt(ref[1:], 10, 32); err == nil {
+				if v, err := strconv.ParseInt(ref[1:], 10, 32); err == nil && isValidXML10Rune(rune(v)) {
 					sb.WriteRune(rune(v))
 				}
 			} else {
@@ -744,7 +769,15 @@ func transcodeXMLToUTF8(raw []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return io.ReadAll(io.LimitReader(r, MaxDocumentBytes*4+1))
+	const maxTranscoded = MaxDocumentBytes * 4
+	out, err := io.ReadAll(io.LimitReader(r, maxTranscoded+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(out) > maxTranscoded {
+		return nil, fmt.Errorf("%w: transcoded payload exceeds %d bytes", ErrTooLarge, maxTranscoded)
+	}
+	return out, nil
 }
 
 func detectXMLDeclEncoding(raw []byte) string {
@@ -757,7 +790,7 @@ func detectXMLDeclEncoding(raw []byte) string {
 		return ""
 	}
 	decl := string(trimmed[:end])
-	idx := strings.Index(decl, "encoding")
+	idx := strings.Index(strings.ToLower(decl), "encoding")
 	if idx < 0 {
 		return ""
 	}
@@ -1301,7 +1334,7 @@ func extractKeyInfo(sigNode *domNode, trustedKeys []crypto.PublicKey) (crypto.Pu
 					return nil, nil, errors.New("invalid RSAKeyValue Exponent")
 				}
 				eBig := new(big.Int).SetBytes(expBytes)
-				if !eBig.IsInt64() || eBig.Int64() <= 1 || eBig.Int64() > int64(^uint(0)>>1) {
+				if !eBig.IsInt64() || eBig.Int64() < 3 || eBig.Int64()%2 == 0 || eBig.Int64() > int64(^uint(0)>>1) {
 					return nil, nil, errors.New("invalid RSA exponent")
 				}
 				return &rsa.PublicKey{
@@ -1342,6 +1375,9 @@ func verifyAsymmetricSig(pub crypto.PublicKey, keyKind string, hAlg crypto.Hash,
 		if !ok {
 			return errors.New("XMLDSig SignatureMethod requires ECDSA public key")
 		}
+		if ecPub.Curve == nil || ecPub.Curve.Params().BitSize < 256 {
+			return errors.New("ECDSA curve must be at least 256 bits")
+		}
 		coordLen := (ecPub.Curve.Params().BitSize + 7) / 8
 		if len(sigBytes) != 2*coordLen {
 			return fmt.Errorf("invalid ECDSA IEEE P1363 signature length %d, want %d", len(sigBytes), 2*coordLen)
@@ -1363,6 +1399,9 @@ func isSignerTrusted(pub crypto.PublicKey, certs []*x509.Certificate, trustedCer
 	}
 	if len(certs) > 0 && len(trustedCerts) > 0 {
 		leaf := certs[0]
+		if leaf.KeyUsage != 0 && (leaf.KeyUsage&x509.KeyUsageDigitalSignature) == 0 {
+			return false
+		}
 		for _, tc := range trustedCerts {
 			if bytes.Equal(leaf.Raw, tc.Raw) {
 				if now.Before(leaf.NotBefore) || now.After(leaf.NotAfter) {
@@ -1379,6 +1418,8 @@ func isSignerTrusted(pub crypto.PublicKey, certs []*x509.Certificate, trustedCer
 		for _, ic := range certs[1:] {
 			inter.AddCert(ic)
 		}
+		// Ariba/Coupa cXML signing certificates may omit EKU or use email/code/client/server EKUs,
+		// so ExtKeyUsageAny is accepted after enforcing KeyUsageDigitalSignature above.
 		if _, err := leaf.Verify(x509.VerifyOptions{
 			Roots:         roots,
 			Intermediates: inter,
