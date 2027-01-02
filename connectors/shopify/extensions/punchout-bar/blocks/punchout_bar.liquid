@@ -1,0 +1,31 @@
+{% comment %}
+  CxmlHook PunchOut Cart Transfer Bar (Theme App Extension embed block)
+  Loads https://cxmlhook.dev/connectors/shopify-bridge.js without exposing any API key.
+{% endcomment %}
+<script
+  src="https://cxmlhook.dev/connectors/shopify-bridge.js"
+  data-return-endpoint="{{ block.settings.return_endpoint | escape }}"
+  data-button-label="{{ block.settings.button_label | escape }}"
+  defer
+></script>
+
+{% schema %}
+{
+  "name": "CxmlHook PunchOut Bar",
+  "target": "body",
+  "settings": [
+    {
+      "type": "text",
+      "id": "return_endpoint",
+      "label": "App Proxy return endpoint",
+      "default": "/apps/cxmlhook/return"
+    },
+    {
+      "type": "text",
+      "id": "button_label",
+      "label": "Transfer button label",
+      "default": "Transfer Cart to Procurement"
+    }
+  ]
+}
+{% endschema %}

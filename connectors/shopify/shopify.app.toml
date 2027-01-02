@@ -1,0 +1,33 @@
+# Learn more about configuring your app at https://shopify.dev/docs/apps/tools/cli/configuration
+
+client_id = "REPLACE_WITH_SHOPIFY_PARTNER_CLIENT_ID"
+name = "CxmlHook PunchOut for Ariba & Coupa"
+handle = "cxmlhook-punchout"
+application_url = "https://cxmlhook.dev/connectors/shopify/app"
+embedded = true
+
+[build]
+automatically_update_urls_on_dev = false
+
+[access_scopes]
+scopes = "write_draft_orders,read_products"
+
+[auth]
+redirect_urls = [
+  "https://api.cxmlhook.dev/v1/connectors/shopify/oauth/callback"
+]
+
+[app_proxy]
+url = "https://api.cxmlhook.dev/v1/connectors/shopify/app-proxy"
+subpath = "cxmlhook"
+prefix = "apps"
+
+[webhooks]
+api_version = "2025-01"
+
+  [[webhooks.subscriptions]]
+  compliance_topics = ["customers/data_request", "customers/redact", "shop/redact"]
+  uri = "https://api.cxmlhook.dev/v1/connectors/shopify/webhooks/compliance"
+
+[pos]
+embedded = false
